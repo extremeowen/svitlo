@@ -9,7 +9,9 @@ import 'package:svitlo/queue_lookup_repository.dart';
 import 'package:svitlo/queue_schedule_repository.dart';
 import 'package:svitlo/schedule_notification_service.dart';
 import 'package:svitlo/schedule_reminder_plan.dart';
+import 'package:svitlo/schedule_change_detector.dart';
 import 'package:svitlo/schedule_image_repository.dart';
+import 'package:svitlo/schedule_widget_sync.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 // This page is embedded by Volynoblenergo's official schedule page.
@@ -205,6 +207,7 @@ class _SchedulePageState extends State<SchedulePage>
   bool _isAppVisible = true;
   int _loadGeneration = 0;
   int _reminderGeneration = 0;
+  OfficialScheduleImage? _lastFreshSchedule;
 
   @override
   void initState() {
@@ -239,8 +242,7 @@ class _SchedulePageState extends State<SchedulePage>
       if (dayLoader != null) {
         final schedule = await dayLoader(day);
         if (generation == _loadGeneration) {
-          _latestSchedule = schedule;
-          if (_notificationsEnabled) unawaited(_refreshReminders(schedule));
+          _acceptSchedule(schedule);
         }
         return schedule;
       }
@@ -249,8 +251,7 @@ class _SchedulePageState extends State<SchedulePage>
           ? await loader()
           : await fetchScheduleWithCache(_storage!, day: day);
       if (generation == _loadGeneration) {
-        _latestSchedule = schedule;
-        if (_notificationsEnabled) unawaited(_refreshReminders(schedule));
+        _acceptSchedule(schedule);
       }
       return schedule;
     } finally {
@@ -268,6 +269,7 @@ class _SchedulePageState extends State<SchedulePage>
         _savedQueue = queue;
         _selectedQueue = queue;
       });
+      unawaited(_updateHomeWidget());
       if (_notificationsEnabled) unawaited(_refreshReminders());
     } on AppStorageException catch (error) {
       _showStorageWarning(error.message);
@@ -275,6 +277,46 @@ class _SchedulePageState extends State<SchedulePage>
       _showStorageWarning('Не вдалося прочитати збережену чергу: $error');
     } on PlatformException catch (error) {
       _showStorageWarning('Не вдалося прочитати збережену чергу: $error');
+    }
+  }
+
+  void _acceptSchedule(OfficialScheduleImage schedule) {
+    final didChange = didOfficialScheduleChange(_lastFreshSchedule, schedule);
+    if (!schedule.isFromCache) _lastFreshSchedule = schedule;
+    _latestSchedule = schedule;
+    if (_notificationsEnabled) unawaited(_refreshReminders(schedule));
+    unawaited(_updateHomeWidget(schedule));
+    if (didChange && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: const Text(
+            'Офіційний графік змінився. Перевірте актуальний прогноз.',
+          ),
+          action: SnackBarAction(
+            label: 'Переглянути',
+            onPressed: () => setState(() => _selectedTabIndex = 0),
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _updateHomeWidget([OfficialScheduleImage? schedule]) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    final currentSchedule = schedule ?? _latestSchedule;
+    if (currentSchedule != null && currentSchedule.day != ScheduleDay.today) {
+      return;
+    }
+    try {
+      await syncScheduleWidget(
+        queue: _selectedQueue,
+        schedule: currentSchedule,
+        now: DateTime.now(),
+      );
+    } on ScheduleSourceException catch (error) {
+      _showStorageWarning('Не вдалося оновити віджет: ${error.message}');
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося оновити віджет: $error');
     }
   }
 
@@ -439,6 +481,7 @@ class _SchedulePageState extends State<SchedulePage>
       if (queue != null) _selectedTabIndex = 0;
     });
     if (_storage != null) unawaited(_saveSelectedQueue(queue));
+    unawaited(_updateHomeWidget());
     if (queue == null && _notificationsEnabled) {
       unawaited(_cancelReminders());
     } else if (_notificationsEnabled) {
@@ -464,12 +507,14 @@ class _SchedulePageState extends State<SchedulePage>
             'Це незалежний застосунок, не пов’язаний із Волиньобленерго. '
             'Графік завантажується з офіційного джерела. Під час пошуку адреси '
             'населений пункт і вулиця надсилаються офіційній формі; номер '
-            'будинку звіряється на пристрої. Вибрана черга та останній графік '
-            'зберігаються лише на цьому пристрої. Нагадування створюються '
-            'локально на телефоні, якщо ви їх увімкнули. Застосунок не '
-            'перевіряє графік у фоні, коли він закритий, тому нагадування '
-            'базуються на останньому завантаженому графіку. Обліковий запис '
-            'і власний сервер застосунок не використовує.',
+            'будинку звіряється на пристрої. Обрана черга, кеш графіка, '
+            'улюблені й нещодавно вибрані адреси зберігаються лише на цьому '
+            'пристрої; історію можна очистити, а адресу — прибрати з '
+            'улюблених. Віджет зберігає на пристрої вибрану чергу й останній '
+            'стан графіка. Нагадування створюються локально, якщо їх '
+            'увімкнути. Застосунок не перевіряє графік у фоні, коли він '
+            'закритий, тому віджет і нагадування можуть спиратися на '
+            'застарілі дані. Облікового запису й власного сервера немає.',
           ),
         ),
         actions: [
@@ -625,6 +670,7 @@ class _SchedulePageState extends State<SchedulePage>
           initialSavedQueue: _savedQueue,
           onSelectionChanged: _onQueueSelectionChanged,
           lookupQueue: widget.lookupQueue,
+          storage: _storage,
         ),
       ],
     );
@@ -673,6 +719,37 @@ class _SchedulePageState extends State<SchedulePage>
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
               color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        Text(
+          'Віджет і зміни графіка',
+          style: Theme.of(context).textTheme.titleLarge,
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.widgets_outlined),
+                title: const Text('Віджет на головному екрані'),
+                subtitle: const Text(
+                  'Показує чергу та прогнозований стан на сьогодні. '
+                  'Додайте через меню віджетів Android; оновлюється після '
+                  'завантаження графіка на сьогодні у відкритому застосунку.',
+                ),
+              ),
+              const Divider(height: 1),
+              const ListTile(
+                leading: Icon(Icons.update),
+                title: Text('Зміна офіційного графіка'),
+                subtitle: Text(
+                  'Застосунок порівнює нові завантаження, поки відкритий, '
+                  'і показує сповіщення, якщо прогноз змінився. '
+                  'Перевірки у фоні немає.',
+                ),
+              ),
+            ],
           ),
         ),
         const SizedBox(height: 24),
@@ -809,11 +886,13 @@ class _AddressQueueSearchPanel extends StatefulWidget {
     required this.initialSavedQueue,
     required this.onSelectionChanged,
     required this.lookupQueue,
+    required this.storage,
   });
 
   final String? initialSavedQueue;
   final ValueChanged<String?> onSelectionChanged;
   final OfficialQueueLookup? lookupQueue;
+  final AppStorageRepository? storage;
 
   @override
   State<_AddressQueueSearchPanel> createState() =>
@@ -832,12 +911,14 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
   bool _isSearching = false;
   bool _isSelectingQueueManually = false;
   String? _manualQueue;
+  AddressBook _addressBook = const AddressBook();
 
   @override
   void initState() {
     super.initState();
     _manualQueue = widget.initialSavedQueue;
     _isSelectingQueueManually = _manualQueue != null;
+    if (widget.storage != null) unawaited(_loadAddressBook());
   }
 
   @override
@@ -943,12 +1024,13 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
     if (canShowSchedule) {
       widget.onSelectionChanged(record.gpvQueue);
     }
+    unawaited(_recordRecentAddress(record, house));
   }
 
   void _editAddress() {
     setState(() {
       _isEditing = true;
-      _isSearchExpanded = true;
+      _isSearchExpanded = false;
       _isSelectingQueueManually = false;
       _selectedRecord = null;
       _selectedHouse = null;
@@ -985,6 +1067,118 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
     widget.onSelectionChanged(queue);
   }
 
+  SavedAddress _savedAddress(QueueAddressRecord record, String house) =>
+      SavedAddress(
+        locality: record.locality,
+        street: record.street,
+        house: house,
+        gpvQueue: record.gpvQueue,
+        gavQueue: record.gavQueue,
+      );
+
+  Future<void> _loadAddressBook() async {
+    try {
+      final addressBook = await widget.storage!.readAddressBook();
+      if (mounted) setState(() => _addressBook = addressBook);
+    } on AppStorageException catch (error) {
+      _showAddressBookError(error.message);
+    } on FileSystemException catch (error) {
+      _showAddressBookError('Не вдалося прочитати адреси: $error');
+    } on PlatformException catch (error) {
+      _showAddressBookError('Не вдалося прочитати адреси: $error');
+    }
+  }
+
+  Future<void> _recordRecentAddress(
+    QueueAddressRecord record,
+    String house,
+  ) async {
+    try {
+      final addressBook = await widget.storage?.recordRecentAddress(
+        _savedAddress(record, house),
+      );
+      if (mounted && addressBook != null) {
+        setState(() => _addressBook = addressBook);
+      }
+    } on AppStorageException catch (error) {
+      _showAddressBookError(error.message);
+    } on FileSystemException catch (error) {
+      _showAddressBookError('Не вдалося зберегти адресу: $error');
+    } on PlatformException catch (error) {
+      _showAddressBookError('Не вдалося зберегти адресу: $error');
+    }
+  }
+
+  Future<void> _setAddressFavorite(
+    SavedAddress address, {
+    required bool isFavorite,
+  }) async {
+    try {
+      final addressBook = await widget.storage?.setAddressFavorite(
+        address,
+        isFavorite: isFavorite,
+      );
+      if (mounted && addressBook != null) {
+        setState(() => _addressBook = addressBook);
+      }
+    } on AppStorageException catch (error) {
+      _showAddressBookError(error.message);
+    } on FileSystemException catch (error) {
+      _showAddressBookError('Не вдалося оновити улюблені адреси: $error');
+    } on PlatformException catch (error) {
+      _showAddressBookError('Не вдалося оновити улюблені адреси: $error');
+    }
+  }
+
+  Future<void> _clearRecentAddresses() async {
+    try {
+      final addressBook = await widget.storage?.clearRecentAddresses();
+      if (mounted && addressBook != null) {
+        setState(() => _addressBook = addressBook);
+      }
+    } on AppStorageException catch (error) {
+      _showAddressBookError(error.message);
+    } on FileSystemException catch (error) {
+      _showAddressBookError('Не вдалося очистити історію адрес: $error');
+    } on PlatformException catch (error) {
+      _showAddressBookError('Не вдалося очистити історію адрес: $error');
+    }
+  }
+
+  void _showAddressBookError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  bool _isFavorite(SavedAddress address) =>
+      _addressBook.favorites.any((saved) => saved.key == address.key);
+
+  void _selectSavedAddress(SavedAddress address) {
+    final record = QueueAddressRecord(
+      locality: address.locality,
+      street: address.street,
+      houses: address.house,
+      gpvQueue: address.gpvQueue,
+      gavQueue: address.gavQueue,
+    );
+    setState(() {
+      _localityController.text = address.locality;
+      _streetController.text = address.street;
+      _selectedRecord = record;
+      _selectedHouse = address.house;
+      _isEditing = false;
+      _isSearchExpanded = false;
+      _isSelectingQueueManually = false;
+      _message = null;
+      _houseOptions = [];
+    });
+    final canShowSchedule = RegExp(r'^[1-6]\.[1-2]$')
+        .hasMatch(address.gpvQueue);
+    widget.onSelectionChanged(canShowSchedule ? address.gpvQueue : null);
+    unawaited(_recordRecentAddress(record, address.house));
+  }
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -1005,6 +1199,8 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
   }
 
   Widget _buildSearchChooser(BuildContext context) {
+    final hasStoredAddresses =
+        _addressBook.favorites.isNotEmpty || _addressBook.recents.isNotEmpty;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -1027,7 +1223,58 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
             ),
           ],
         ),
+        if (hasStoredAddresses) ...[
+          const Divider(height: 24),
+          if (_addressBook.favorites.isNotEmpty) ...[
+            Text(
+              'Улюблені адреси',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            for (final address in _addressBook.favorites)
+              _buildStoredAddressTile(context, address),
+          ],
+          if (_addressBook.recents.isNotEmpty) ...[
+            if (_addressBook.favorites.isNotEmpty) const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Нещодавні адреси',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                TextButton(
+                  onPressed: _clearRecentAddresses,
+                  child: const Text('Очистити історію'),
+                ),
+              ],
+            ),
+            for (final address in _addressBook.recents)
+              _buildStoredAddressTile(context, address),
+          ],
+        ],
       ],
+    );
+  }
+
+  Widget _buildStoredAddressTile(BuildContext context, SavedAddress address) {
+    final isFavorite = _isFavorite(address);
+    return ListTile(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      title: Text(
+        '${address.locality}, ${address.street}, ${address.house}',
+        maxLines: 2,
+        overflow: TextOverflow.ellipsis,
+      ),
+      subtitle: Text('ГПВ ${address.gpvQueue}  ·  ГАВ ${address.gavQueue}'),
+      onTap: () => _selectSavedAddress(address),
+      trailing: IconButton(
+        tooltip: isFavorite ? 'Прибрати з улюблених' : 'Зберегти адресу',
+        icon: Icon(isFavorite ? Icons.star : Icons.star_border),
+        onPressed: () =>
+            unawaited(_setAddressFavorite(address, isFavorite: !isFavorite)),
+      ),
     );
   }
 
@@ -1067,6 +1314,26 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
                 ],
               ),
             ),
+            if (widget.storage != null)
+              IconButton(
+                onPressed: () => unawaited(
+                  _setAddressFavorite(
+                    _savedAddress(record, _selectedHouse ?? ''),
+                    isFavorite: !_isFavorite(
+                      _savedAddress(record, _selectedHouse ?? ''),
+                    ),
+                  ),
+                ),
+                tooltip:
+                    _isFavorite(_savedAddress(record, _selectedHouse ?? ''))
+                    ? 'Прибрати з улюблених'
+                    : 'Зберегти адресу',
+                icon: Icon(
+                  _isFavorite(_savedAddress(record, _selectedHouse ?? ''))
+                      ? Icons.star
+                      : Icons.star_border,
+                ),
+              ),
             IconButton(
               onPressed: _editAddress,
               tooltip: 'Змінити адресу',

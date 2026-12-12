@@ -91,6 +91,106 @@ void main() {
     expect(await storage.readNotificationsEnabled(), isFalse);
   });
 
+  test('stores recent addresses and favorites locally', () async {
+    const first = SavedAddress(
+      locality: 'Луцьк',
+      street: 'Лесі Українки',
+      house: '1-А',
+      gpvQueue: '6.1',
+      gavQueue: 'Не залучено',
+    );
+    const second = SavedAddress(
+      locality: 'Луцьк',
+      street: 'Київський майдан',
+      house: '2',
+      gpvQueue: '4.2',
+      gavQueue: 'Не залучено',
+    );
+
+    await storage.recordRecentAddress(first);
+    await storage.recordRecentAddress(second);
+    await storage.recordRecentAddress(first);
+    await storage.setAddressFavorite(first, isFavorite: true);
+
+    final addressBook = await storage.readAddressBook();
+    expect(addressBook.favorites.map((address) => address.key), [first.key]);
+    expect(addressBook.recents.map((address) => address.key), [
+      first.key,
+      second.key,
+    ]);
+
+    final cleared = await storage.clearRecentAddresses();
+    expect(cleared.favorites.map((address) => address.key), [first.key]);
+    expect(cleared.recents, isEmpty);
+  });
+
+  test(
+    'limits recent addresses and rejects malformed address-book data',
+    () async {
+      for (
+        var index = 0;
+        index < AppStorageRepository.maxRecentAddresses + 2;
+        index++
+      ) {
+        await storage.recordRecentAddress(
+          SavedAddress(
+            locality: 'Луцьк',
+            street: 'Вулиця $index',
+            house: '1',
+            gpvQueue: '1.1',
+            gavQueue: 'Не залучено',
+          ),
+        );
+      }
+
+      expect(
+        (await storage.readAddressBook()).recents,
+        hasLength(AppStorageRepository.maxRecentAddresses),
+      );
+      await File('${directory.path}${Platform.pathSeparator}address_book.json')
+          .writeAsString('{broken');
+      await expectLater(
+        storage.readAddressBook(),
+        throwsA(isA<AppStorageException>()),
+      );
+    },
+  );
+
+  test('serializes address updates and enforces the favorites limit', () async {
+    final addresses = List.generate(
+      AppStorageRepository.maxFavoriteAddresses,
+      (index) => SavedAddress(
+        locality: 'Луцьк',
+        street: 'Вулиця $index',
+        house: '1',
+        gpvQueue: '1.1',
+        gavQueue: 'Не залучено',
+      ),
+    );
+    await Future.wait([
+      for (final address in addresses)
+        storage.setAddressFavorite(address, isFavorite: true),
+    ]);
+
+    expect(
+      (await storage.readAddressBook()).favorites,
+      hasLength(AppStorageRepository.maxFavoriteAddresses),
+    );
+    await expectLater(
+      storage.setAddressFavorite(
+        const SavedAddress(
+          locality: 'Луцьк',
+          street: 'Нова вулиця',
+          house: '1',
+          gpvQueue: '1.1',
+          gavQueue: 'Не залучено',
+        ),
+        isFavorite: true,
+      ),
+      throwsA(isA<AppStorageException>()),
+    );
+  });
+
   test('does not accept an invalid queue from local storage', () async {
     await File('${directory.path}${Platform.pathSeparator}selected_queue.txt')
         .writeAsString('99.9');

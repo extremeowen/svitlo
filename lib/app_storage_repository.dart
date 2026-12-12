@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:svitlo/queue_lookup_repository.dart';
 import 'package:svitlo/schedule_image_repository.dart';
 
 class AppStorageException implements Exception {
@@ -17,17 +18,84 @@ class AppStorageException implements Exception {
   String toString() => message;
 }
 
+class SavedAddress {
+  const SavedAddress({
+    required this.locality,
+    required this.street,
+    required this.house,
+    required this.gpvQueue,
+    required this.gavQueue,
+  });
+
+  final String locality;
+  final String street;
+  final String house;
+  final String gpvQueue;
+  final String gavQueue;
+
+  String get key => [
+    _normalizeAddressPart(locality),
+    _normalizeAddressPart(street),
+    normalizeHouseNumber(house),
+  ].join('|');
+
+  Map<String, Object> toJson() => {
+    'locality': locality,
+    'street': street,
+    'house': house,
+    'gpvQueue': gpvQueue,
+    'gavQueue': gavQueue,
+  };
+
+  factory SavedAddress.fromJson(Object? value) {
+    if (value is! Map<String, dynamic>) {
+      throw const AppStorageException(
+        'Збережена адреса має некоректний формат.',
+      );
+    }
+
+    String readField(String name) {
+      final field = value[name];
+      if (field is! String || field.trim().isEmpty) {
+        throw const AppStorageException(
+          'Збережена адреса містить неповні дані.',
+        );
+      }
+      return field.trim();
+    }
+
+    return SavedAddress(
+      locality: readField('locality'),
+      street: readField('street'),
+      house: readField('house'),
+      gpvQueue: readField('gpvQueue'),
+      gavQueue: readField('gavQueue'),
+    );
+  }
+}
+
+class AddressBook {
+  const AddressBook({this.favorites = const [], this.recents = const []});
+
+  final List<SavedAddress> favorites;
+  final List<SavedAddress> recents;
+}
+
 class AppStorageRepository {
   AppStorageRepository({Future<Directory> Function()? directoryProvider})
     : _directoryProvider = directoryProvider ?? getApplicationSupportDirectory;
 
   static final _queuePattern = RegExp(r'^[1-6]\.[1-2]$');
+  static const int maxFavoriteAddresses = 20;
+  static const int maxRecentAddresses = 10;
   static const _queueFileName = 'selected_queue.txt';
   static const _todayScheduleFileName = 'last_schedule.json';
   static const _tomorrowScheduleFileName = 'last_schedule_tomorrow.json';
   static const _notificationsFileName = 'notifications_enabled.txt';
+  static const _addressBookFileName = 'address_book.json';
 
   final Future<Directory> Function() _directoryProvider;
+  Future<void> _addressBookOperationQueue = Future<void>.value();
 
   Future<String?> readSelectedQueue() async {
     final file = await _file(_queueFileName);
@@ -71,6 +139,83 @@ class AppStorageRepository {
     final file = await _file(_notificationsFileName);
     await file.writeAsString('$enabled', flush: true);
   }
+
+  Future<AddressBook> readAddressBook() async {
+    final file = await _file(_addressBookFileName);
+    if (!await file.exists()) return const AddressBook();
+
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(await file.readAsString());
+    } on FormatException {
+      throw const AppStorageException(
+        'Збережені адреси пошкоджені й не можуть бути прочитані.',
+      );
+    }
+    if (decoded is! Map<String, dynamic> ||
+        decoded['version'] != 1 ||
+        decoded['favorites'] is! List ||
+        decoded['recents'] is! List) {
+      throw const AppStorageException(
+        'Файл збережених адрес має невідомий формат.',
+      );
+    }
+
+    return AddressBook(
+      favorites: _readAddresses(
+        decoded['favorites']! as List<Object?>,
+        maxCount: maxFavoriteAddresses,
+      ),
+      recents: _readAddresses(
+        decoded['recents']! as List<Object?>,
+        maxCount: maxRecentAddresses,
+      ),
+    );
+  }
+
+  Future<AddressBook> recordRecentAddress(SavedAddress address) =>
+      _serializeAddressBook(() async {
+        final current = await readAddressBook();
+        final recents = [
+          address,
+          ...current.recents.where((saved) => saved.key != address.key),
+        ].take(maxRecentAddresses).toList();
+        final favorites = current.favorites
+            .map((saved) => saved.key == address.key ? address : saved)
+            .toList();
+        final updated = AddressBook(favorites: favorites, recents: recents);
+        await _writeAddressBook(updated);
+        return updated;
+      });
+
+  Future<AddressBook> setAddressFavorite(
+    SavedAddress address, {
+    required bool isFavorite,
+  }) => _serializeAddressBook(() async {
+    final current = await readAddressBook();
+    final favorites = current.favorites
+        .where((saved) => saved.key != address.key)
+        .toList();
+    if (isFavorite) {
+      if (current.favorites.every((saved) => saved.key != address.key) &&
+          favorites.length >= maxFavoriteAddresses) {
+        throw const AppStorageException(
+          'Можна зберегти не більше 20 улюблених адрес.',
+        );
+      }
+      favorites.insert(0, address);
+    }
+    final updated = AddressBook(favorites: favorites, recents: current.recents);
+    await _writeAddressBook(updated);
+    return updated;
+  });
+
+  Future<AddressBook> clearRecentAddresses() => _serializeAddressBook(() async {
+    final current = await readAddressBook();
+    final updated = AddressBook(favorites: current.favorites);
+    await _writeAddressBook(updated);
+    return updated;
+  });
 
   Future<void> saveSchedule(OfficialScheduleImage schedule) async {
     final file = await _file(_scheduleFileName(schedule.day));
@@ -143,6 +288,53 @@ class AppStorageRepository {
     );
   }
 
+  List<SavedAddress> _readAddresses(
+    List<Object?> values, {
+    required int maxCount,
+  }) {
+    if (values.length > maxCount) {
+      throw const AppStorageException(
+        'Файл збережених адрес містить забагато записів.',
+      );
+    }
+    final addresses = values.map(SavedAddress.fromJson).toList();
+    if (addresses.map((address) => address.key).toSet().length !=
+        addresses.length) {
+      throw const AppStorageException('Файл збережених адрес містить повтори.');
+    }
+    return List.unmodifiable(addresses);
+  }
+
+  Future<void> _writeAddressBook(AddressBook addressBook) async {
+    final file = await _file(_addressBookFileName);
+    await file.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'favorites': addressBook.favorites
+            .map((address) => address.toJson())
+            .toList(),
+        'recents': addressBook.recents
+            .map((address) => address.toJson())
+            .toList(),
+      }),
+      flush: true,
+    );
+  }
+
+  Future<AddressBook> _serializeAddressBook(
+    Future<AddressBook> Function() operation,
+  ) {
+    final completer = Completer<AddressBook>();
+    _addressBookOperationQueue = _addressBookOperationQueue.then((_) async {
+      try {
+        completer.complete(await operation());
+      } catch (error, stackTrace) {
+        completer.completeError(error, stackTrace);
+      }
+    });
+    return completer.future;
+  }
+
   String _scheduleFileName(ScheduleDay day) => switch (day) {
     ScheduleDay.today => _todayScheduleFileName,
     ScheduleDay.tomorrow => _tomorrowScheduleFileName,
@@ -154,6 +346,9 @@ class AppStorageRepository {
     return File('${directory.path}${Platform.pathSeparator}$name');
   }
 }
+
+String _normalizeAddressPart(String value) =>
+    value.trim().replaceAll(RegExp(r'\s+'), ' ').toLowerCase();
 
 Future<OfficialScheduleImage> fetchScheduleWithCache(
   AppStorageRepository storage, {

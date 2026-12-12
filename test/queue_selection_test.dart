@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:svitlo/app_storage_repository.dart';
 import 'package:svitlo/queue_lookup_repository.dart';
 import 'package:svitlo/main.dart';
 import 'package:svitlo/schedule_image_repository.dart';
@@ -96,6 +97,74 @@ void main() {
     await tester.tap(find.text('Черга'));
     await tester.pumpAndSettle();
     expect(find.text('Луцьк, Лесі Українки, 2'), findsOneWidget);
+  });
+
+  testWidgets('saves favorite addresses and clears recent history', (
+    tester,
+  ) async {
+    final storage = _MemoryAppStorage();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchedulePage(
+          loadSchedule: () async =>
+              OfficialScheduleImage(imageBytes: Uint8List(0)),
+          storage: storage,
+          lookupQueue: ({required locality, required street}) async => const [
+            QueueAddressRecord(
+              locality: 'Луцьк',
+              street: 'Лесі Українки',
+              houses: '2',
+              gpvQueue: '6.1',
+              gavQueue: 'Не залучено',
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('За адресою'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Населений пункт',
+      ),
+      'Луцьк',
+    );
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == 'Вулиця',
+      ),
+      'Лесі Українки',
+    );
+    await tester.tap(find.text('Знайти будинки'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(DropdownButtonFormField<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Луцьк, Лесі Українки, 2 — ГПВ 6.1').last);
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Зберегти адресу'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Змінити адресу'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Улюблені адреси'), findsOneWidget);
+    expect(find.text('Нещодавні адреси'), findsOneWidget);
+    expect(find.text('Луцьк, Лесі Українки, 2'), findsNWidgets(2));
+
+    await tester.tap(find.text('Очистити історію'));
+    await tester.pumpAndSettle();
+    expect(find.text('Нещодавні адреси'), findsNothing);
+    expect(find.text('Улюблені адреси'), findsOneWidget);
   });
 
   testWidgets('manually selects a queue without entering an address', (
@@ -229,4 +298,55 @@ void main() {
     await tester.pumpAndSettle();
     expect(loadCount, 2);
   });
+}
+
+class _MemoryAppStorage extends AppStorageRepository {
+  AddressBook _addressBook = const AddressBook();
+
+  @override
+  Future<String?> readSelectedQueue() async => null;
+
+  @override
+  Future<void> saveSelectedQueue(String? queue) async {}
+
+  @override
+  Future<bool> readNotificationsEnabled() async => false;
+
+  @override
+  Future<AddressBook> readAddressBook() async => _addressBook;
+
+  @override
+  Future<AddressBook> recordRecentAddress(SavedAddress address) async {
+    _addressBook = AddressBook(
+      favorites: _addressBook.favorites
+          .map((saved) => saved.key == address.key ? address : saved)
+          .toList(),
+      recents: [
+        address,
+        ..._addressBook.recents.where((saved) => saved.key != address.key),
+      ],
+    );
+    return _addressBook;
+  }
+
+  @override
+  Future<AddressBook> setAddressFavorite(
+    SavedAddress address, {
+    required bool isFavorite,
+  }) async {
+    _addressBook = AddressBook(
+      favorites: [
+        if (isFavorite) address,
+        ..._addressBook.favorites.where((saved) => saved.key != address.key),
+      ],
+      recents: _addressBook.recents,
+    );
+    return _addressBook;
+  }
+
+  @override
+  Future<AddressBook> clearRecentAddresses() async {
+    _addressBook = AddressBook(favorites: _addressBook.favorites);
+    return _addressBook;
+  }
 }
