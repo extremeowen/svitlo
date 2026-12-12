@@ -119,12 +119,14 @@ class SchedulePage extends StatefulWidget {
     this.loadSchedule,
     this.loadScheduleForDay,
     this.storage,
+    this.lookupQueue,
   });
 
   final Future<OfficialScheduleImage> Function()? loadSchedule;
   final Future<OfficialScheduleImage> Function(ScheduleDay day)?
   loadScheduleForDay;
   final AppStorageRepository? storage;
+  final OfficialQueueLookup? lookupQueue;
 
   @override
   State<SchedulePage> createState() => _SchedulePageState();
@@ -564,6 +566,7 @@ class _SchedulePageState extends State<SchedulePage>
         _AddressQueueSearchPanel(
           initialSavedQueue: _savedQueue,
           onSelectionChanged: _onQueueSelectionChanged,
+          lookupQueue: widget.lookupQueue,
         ),
       ],
     );
@@ -728,14 +731,31 @@ class _ScheduleHeader extends StatelessWidget {
   }
 }
 
+class _QueueHouseOption {
+  const _QueueHouseOption({required this.record, required this.house});
+
+  final QueueAddressRecord record;
+  final String house;
+
+  String get key =>
+      '${record.locality.toLowerCase()}|${record.street.toLowerCase()}|'
+      '${normalizeHouseNumber(house)}|${record.gpvQueue.toLowerCase()}|'
+      '${record.gavQueue.toLowerCase()}';
+
+  String get label =>
+      '${record.locality}, ${record.street}, $house — ГПВ ${record.gpvQueue}';
+}
+
 class _AddressQueueSearchPanel extends StatefulWidget {
   const _AddressQueueSearchPanel({
     required this.initialSavedQueue,
     required this.onSelectionChanged,
+    required this.lookupQueue,
   });
 
   final String? initialSavedQueue;
   final ValueChanged<String?> onSelectionChanged;
+  final OfficialQueueLookup? lookupQueue;
 
   @override
   State<_AddressQueueSearchPanel> createState() =>
@@ -745,9 +765,9 @@ class _AddressQueueSearchPanel extends StatefulWidget {
 class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
   final _localityController = TextEditingController();
   final _streetController = TextEditingController();
-  final _houseController = TextEditingController();
   QueueAddressRecord? _selectedRecord;
-  List<QueueAddressRecord> _candidates = [];
+  String? _selectedHouse;
+  List<_QueueHouseOption> _houseOptions = [];
   String? _message;
   bool _isEditing = true;
   bool _isSearchExpanded = false;
@@ -777,18 +797,16 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
   void dispose() {
     _localityController.dispose();
     _streetController.dispose();
-    _houseController.dispose();
     super.dispose();
   }
 
   Future<void> _search() async {
     final locality = _localityController.text.trim();
     final street = _streetController.text.trim();
-    final house = _houseController.text.trim();
-    if (locality.isEmpty || street.isEmpty || house.isEmpty) {
+    if (locality.isEmpty || street.isEmpty) {
       setState(() {
-        _message = 'Заповніть населений пункт, вулицю та номер будинку.';
-        _candidates = [];
+        _message = 'Вкажіть населений пункт і вулицю.';
+        _houseOptions = [];
       });
       return;
     }
@@ -797,42 +815,46 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
     setState(() {
       _isSearching = true;
       _selectedRecord = null;
+      _selectedHouse = null;
       _message = null;
-      _candidates = [];
+      _houseOptions = [];
     });
     widget.onSelectionChanged(null);
 
     try {
-      final records = await searchOfficialQueue(
-        locality: locality,
-        street: street,
-      );
+      final lookup = widget.lookupQueue ?? searchOfficialQueue;
+      final records = await lookup(locality: locality, street: street);
       if (!mounted) return;
 
-      final exactMatches = records
-          .where((record) => record.matchesHouse(house))
-          .toList();
-      if (exactMatches.isEmpty) {
+      if (records.isEmpty) {
         setState(() {
           _isSearching = false;
-          _message = records.isEmpty
-              ? 'Сайт не знайшов цю адресу. Перевірте назви без скорочень.'
-              : 'Будинок не збігся зі списком сайту. Перевірте формат номера '
-                    '(наприклад, 12-А).';
+          _message =
+              'Сайт не знайшов цю адресу. Перевірте назви без скорочень.';
         });
         return;
       }
 
-      final queues = exactMatches.map((record) => record.gpvQueue).toSet();
-      if (queues.length == 1) {
-        _selectRecord(exactMatches.first);
-      } else {
+      final optionsByKey = <String, _QueueHouseOption>{};
+      for (final record in records) {
+        for (final house in record.houseNumbers) {
+          final option = _QueueHouseOption(record: record, house: house);
+          optionsByKey.putIfAbsent(option.key, () => option);
+        }
+      }
+      final houseOptions = optionsByKey.values.toList();
+      if (houseOptions.isEmpty) {
         setState(() {
           _isSearching = false;
-          _message = 'Знайдено кілька варіантів. Виберіть адресу зі списку:';
-          _candidates = exactMatches;
+          _message = 'Офіційний сервіс не надав список номерів будинків.';
         });
+        return;
       }
+
+      setState(() {
+        _isSearching = false;
+        _houseOptions = houseOptions;
+      });
     } on QueueLookupException catch (error) {
       if (!mounted) return;
       setState(() {
@@ -842,17 +864,27 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
     }
   }
 
-  void _selectRecord(QueueAddressRecord record) {
+  void _selectHouseOption(int? index) {
+    if (index == null || index < 0 || index >= _houseOptions.length) return;
+    final option = _houseOptions[index];
+    _selectRecord(option.record, option.house);
+  }
+
+  void _selectRecord(QueueAddressRecord record, String house) {
+    final canShowSchedule = RegExp(r'^[1-6]\.[1-2]$').hasMatch(record.gpvQueue);
     setState(() {
       _selectedRecord = record;
+      _selectedHouse = house;
       _isEditing = false;
       _isSearchExpanded = false;
       _isSelectingQueueManually = false;
       _isSearching = false;
       _message = null;
-      _candidates = [];
+      _houseOptions = [];
     });
-    widget.onSelectionChanged(record.gpvQueue);
+    if (canShowSchedule) {
+      widget.onSelectionChanged(record.gpvQueue);
+    }
   }
 
   void _editAddress() {
@@ -861,6 +893,8 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
       _isSearchExpanded = true;
       _isSelectingQueueManually = false;
       _selectedRecord = null;
+      _selectedHouse = null;
+      _houseOptions = [];
     });
     widget.onSelectionChanged(null);
   }
@@ -870,8 +904,9 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
       _isSelectingQueueManually = true;
       _isEditing = true;
       _selectedRecord = null;
+      _selectedHouse = null;
       _message = null;
-      _candidates = [];
+      _houseOptions = [];
     });
     widget.onSelectionChanged(_manualQueue);
   }
@@ -881,6 +916,8 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
       _isSelectingQueueManually = false;
       _isSearchExpanded = false;
       _manualQueue = null;
+      _selectedHouse = null;
+      _houseOptions = [];
     });
     widget.onSelectionChanged(null);
   }
@@ -940,36 +977,56 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
     BuildContext context,
     QueueAddressRecord record,
   ) {
-    return Row(
+    final canShowSchedule = RegExp(r'^[1-6]\.[1-2]$').hasMatch(record.gpvQueue);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(Icons.home_outlined, color: Theme.of(context).colorScheme.primary),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                '${_localityController.text}, ${_streetController.text}, '
-                '${_houseController.text}',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: Theme.of(context).textTheme.titleSmall,
+        Row(
+          children: [
+            Icon(
+              Icons.home_outlined,
+              color: Theme.of(context).colorScheme.primary,
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '${record.locality}, ${record.street}, '
+                    '${_selectedHouse ?? ''}',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'ГПВ ${record.gpvQueue}  ·  ГАВ ${record.gavQueue}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 4),
-              Text(
-                'ГПВ ${record.gpvQueue}  ·  ГАВ ${record.gavQueue}',
-                style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-            ],
+            ),
+            IconButton(
+              onPressed: _editAddress,
+              tooltip: 'Змінити адресу',
+              icon: const Icon(Icons.edit_outlined),
+            ),
+          ],
+        ),
+        if (!canShowSchedule) ...[
+          const SizedBox(height: 8),
+          Text(
+            record.gpvQueue.toLowerCase() == 'не залучено'
+                ? 'За даними офіційного сервісу, адресу не залучено до ГПВ.'
+                : 'Офіційний сервіс не повернув номер підчерги для графіка.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
           ),
-        ),
-        IconButton(
-          onPressed: _editAddress,
-          tooltip: 'Змінити адресу',
-          icon: const Icon(Icons.edit_outlined),
-        ),
+        ],
       ],
     );
   }
@@ -995,39 +1052,21 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
           ),
         ),
         const SizedBox(height: 8),
-        Row(
-          children: [
-            Expanded(
-              child: TextField(
-                controller: _streetController,
-                textInputAction: TextInputAction.next,
-                decoration: const InputDecoration(
-                  labelText: 'Вулиця',
-                  isDense: true,
-                  prefixIcon: Icon(Icons.signpost_outlined),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            SizedBox(
-              width: 104,
-              child: TextField(
-                controller: _houseController,
-                textInputAction: TextInputAction.done,
-                onSubmitted: (_) => _search(),
-                decoration: const InputDecoration(
-                  labelText: 'Будинок',
-                  isDense: true,
-                  prefixIcon: Icon(Icons.home_outlined),
-                ),
-              ),
-            ),
-          ],
+        TextField(
+          controller: _streetController,
+          textInputAction: TextInputAction.done,
+          onSubmitted: (_) => _search(),
+          decoration: const InputDecoration(
+            labelText: 'Вулиця',
+            isDense: true,
+            prefixIcon: Icon(Icons.signpost_outlined),
+          ),
         ),
         const SizedBox(height: 8),
         Text(
-          'Вулицю введіть без скорочень. На сайт надсилаються лише населений '
-          'пункт і вулиця; номер будинку звіряється тут.',
+          'Офіційний сайт не надає готових списків населених пунктів і вулиць, '
+          'тому введіть їхні назви без скорочень. Будинок можна буде вибрати '
+          'зі списку офіційних результатів.',
           style: Theme.of(context).textTheme.bodySmall
               ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
         ),
@@ -1035,23 +1074,34 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
           const SizedBox(height: 8),
           Text(
             _message!,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: _candidates.isEmpty
-                  ? Theme.of(context).colorScheme.error
-                  : Theme.of(context).colorScheme.onSurface,
-            ),
+            style: Theme.of(context).textTheme.bodySmall
+                ?.copyWith(color: Theme.of(context).colorScheme.error),
           ),
         ],
-        for (final candidate in _candidates)
-          ListTile(
-            dense: true,
-            contentPadding: EdgeInsets.zero,
-            title: Text('ГПВ ${candidate.gpvQueue}'),
-            subtitle: Text(
-              '${candidate.locality}, ${candidate.street}: ${candidate.houses}',
+        if (_houseOptions.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          DropdownButtonFormField<int>(
+            key: ObjectKey(_houseOptions),
+            initialValue: null,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Будинок',
+              prefixIcon: Icon(Icons.home_outlined),
             ),
-            onTap: () => _selectRecord(candidate),
+            items: [
+              for (var index = 0; index < _houseOptions.length; index++)
+                DropdownMenuItem(
+                  value: index,
+                  child: Text(
+                    _houseOptions[index].label,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
+            onChanged: _selectHouseOption,
           ),
+        ],
         const SizedBox(height: 8),
         FilledButton.icon(
           onPressed: _isSearching ? null : _search,
@@ -1061,7 +1111,7 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : const Icon(Icons.search),
-          label: Text(_isSearching ? 'Шукаю адресу…' : 'Знайти чергу'),
+          label: Text(_isSearching ? 'Шукаю адресу…' : 'Знайти будинки'),
         ),
         Align(
           alignment: Alignment.center,

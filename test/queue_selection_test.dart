@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:svitlo/queue_lookup_repository.dart';
 import 'package:svitlo/main.dart';
 import 'package:svitlo/schedule_image_repository.dart';
 
@@ -32,6 +33,69 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Сповіщення'), findsOneWidget);
     expect(find.text('Знайти чергу'), findsNothing);
+  });
+
+  testWidgets('selects a house from official lookup results', (tester) async {
+    String? requestedLocality;
+    String? requestedStreet;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchedulePage(
+          loadSchedule: () async =>
+              OfficialScheduleImage(imageBytes: Uint8List(0)),
+          lookupQueue: ({required locality, required street}) async {
+            requestedLocality = locality;
+            requestedStreet = street;
+            return const [
+              QueueAddressRecord(
+                locality: 'Луцьк',
+                street: 'Лесі Українки',
+                houses: '1, 1-А, 2',
+                gpvQueue: '6.1',
+                gavQueue: 'Не залучено',
+              ),
+            ];
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('За адресою'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.labelText == 'Населений пункт',
+      ),
+      'Луцьк',
+    );
+    await tester.enterText(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField && widget.decoration?.labelText == 'Вулиця',
+      ),
+      'Лесі Українки',
+    );
+    await tester.tap(find.text('Знайти будинки'));
+    await tester.pumpAndSettle();
+
+    expect(requestedLocality, 'Луцьк');
+    expect(requestedStreet, 'Лесі Українки');
+    expect(find.byType(DropdownButtonFormField<int>), findsOneWidget);
+
+    await tester.tap(find.byType(DropdownButtonFormField<int>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Луцьк, Лесі Українки, 2 — ГПВ 6.1').last);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Черга ГПВ 6.1'), findsOneWidget);
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
+    expect(find.text('Луцьк, Лесі Українки, 2'), findsOneWidget);
   });
 
   testWidgets('manually selects a queue without entering an address', (

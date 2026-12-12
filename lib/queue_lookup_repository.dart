@@ -31,19 +31,28 @@ class QueueAddressRecord {
   final String gpvQueue;
   final String gavQueue;
 
+  List<String> get houseNumbers => houses
+      .split(RegExp(r'[,;]'))
+      .map((house) => house.trim())
+      .where((house) => house.isNotEmpty)
+      .toList();
+
   bool matchesHouse(String house) {
-    final target = _normalizeHouse(house);
+    final target = normalizeHouseNumber(house);
     if (target.isEmpty) return false;
-    return houses
-        .split(RegExp(r'[,;]'))
-        .any((entry) => _normalizeHouse(entry) == target);
+    return houseNumbers.any((entry) => normalizeHouseNumber(entry) == target);
   }
 }
 
-String _normalizeHouse(String value) => value
+String normalizeHouseNumber(String value) => value
     .replaceAll('\u00a0', ' ')
     .replaceAll(RegExp(r'[\s\-‐‑‒–—−]+'), '')
     .toUpperCase();
+
+typedef OfficialQueueLookup = Future<List<QueueAddressRecord>> Function({
+  required String locality,
+  required String street,
+});
 
 List<QueueAddressRecord> parseQueueLookupResponse(String responseBody) {
   final document = html_parser.parse(responseBody);

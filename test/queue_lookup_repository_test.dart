@@ -27,10 +27,23 @@ void main() {
   test('matches the entered house against the official house list', () {
     final record = parseQueueLookupResponse(response).single;
 
+    expect(record.houseNumbers, ['1', '1-А', '2', '26']);
     expect(record.matchesHouse('1'), isTrue);
     expect(record.matchesHouse('1‑А'), isTrue);
     expect(record.matchesHouse('26'), isTrue);
     expect(record.matchesHouse('3'), isFalse);
+  });
+
+  test('ignores empty entries when building house choices', () {
+    const record = QueueAddressRecord(
+      locality: 'Луцьк',
+      street: 'Лесі Українки',
+      houses: '1, ; 2, , 3;',
+      gpvQueue: '1.1',
+      gavQueue: 'Не залучено',
+    );
+
+    expect(record.houseNumbers, ['1', '2', '3']);
   });
 
   test('returns no records when the response has no queue table', () {
