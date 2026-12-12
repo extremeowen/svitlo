@@ -1197,8 +1197,9 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
           key: ValueKey(_manualQueue),
           initialValue: _manualQueue,
           decoration: const InputDecoration(
-            labelText: 'Підчерга',
+            hintText: 'Оберіть підчергу',
             prefixIcon: Icon(Icons.electric_bolt_outlined),
+            contentPadding: EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           ),
           items: [
             for (var queue = 1; queue <= 6; queue++)

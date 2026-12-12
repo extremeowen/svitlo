@@ -122,7 +122,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Обрати свою чергу ГПВ'), findsOneWidget);
-    expect(find.text('Підчерга'), findsOneWidget);
+    expect(find.text('Оберіть підчергу'), findsOneWidget);
+    final fieldRect = tester.getRect(
+      find.byType(DropdownButtonFormField<String>),
+    );
+    final hintRect = tester.getRect(find.text('Оберіть підчергу'));
+    expect(hintRect.center.dy, closeTo(fieldRect.center.dy, 12));
     expect(tester.takeException(), isNull);
     await tester.tap(find.byType(DropdownButtonFormField<String>));
     await tester.pumpAndSettle();
