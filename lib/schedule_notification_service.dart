@@ -1,5 +1,6 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
+import 'package:svitlo/app_localization.dart';
 import 'package:svitlo/schedule_reminder_plan.dart';
 import 'package:timezone/data/latest_all.dart' as timezone_data;
 import 'package:timezone/timezone.dart' as timezone;
@@ -9,11 +10,13 @@ class ScheduleNotificationService {
 
   static final instance = ScheduleNotificationService._();
   static const _channelId = 'schedule_reminders';
+  String _languageCode = 'uk';
 
   final FlutterLocalNotificationsPlugin _plugin =
       FlutterLocalNotificationsPlugin();
 
-  Future<void> initialize() async {
+  Future<void> initialize({String languageCode = 'uk'}) async {
+    _languageCode = languageCode;
     timezone_data.initializeTimeZones();
     final localTimeZone = await FlutterTimezone.getLocalTimezone();
     timezone.setLocalLocation(timezone.getLocation(localTimeZone.identifier));
@@ -27,11 +30,32 @@ class ScheduleNotificationService {
         .resolvePlatformSpecificImplementation<
           AndroidFlutterLocalNotificationsPlugin
         >();
+    await _createNotificationChannel(androidPlugin);
+  }
+
+  Future<void> setLanguage(String languageCode) async {
+    if (languageCode != 'uk' && languageCode != 'en') {
+      throw ArgumentError.value(languageCode, 'languageCode');
+    }
+    _languageCode = languageCode;
+    final androidPlugin = _plugin
+        .resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+    await _createNotificationChannel(androidPlugin);
+  }
+
+  Future<void> _createNotificationChannel(
+    AndroidFlutterLocalNotificationsPlugin? androidPlugin,
+  ) async {
     await androidPlugin?.createNotificationChannel(
-      const AndroidNotificationChannel(
+      AndroidNotificationChannel(
         _channelId,
-        'Нагадування про графік',
-        description: 'Нагадування перед змінами за вибраною чергою.',
+        localizeAppText('Нагадування про графік', _languageCode),
+        description: localizeAppText(
+          'Нагадування перед змінами за вибраною чергою.',
+          _languageCode,
+        ),
         importance: Importance.high,
       ),
     );
@@ -56,12 +80,24 @@ class ScheduleNotificationService {
 
   Future<void> cancelAll() => _plugin.cancelAll();
 
-  Future<void> schedule(List<ScheduleReminder> reminders) async {
-    const details = NotificationDetails(
+  Future<void> schedule(
+    List<ScheduleReminder> reminders, {
+    String? languageCode,
+  }) async {
+    final currentLanguage = languageCode ?? _languageCode;
+    final channelName = localizeAppText(
+      'Нагадування про графік',
+      currentLanguage,
+    );
+    final channelDescription = localizeAppText(
+      'Нагадування перед змінами за вибраною чергою.',
+      currentLanguage,
+    );
+    final details = NotificationDetails(
       android: AndroidNotificationDetails(
         _channelId,
-        'Нагадування про графік',
-        channelDescription: 'Нагадування перед змінами за вибраною чергою.',
+        channelName,
+        channelDescription: channelDescription,
         importance: Importance.high,
         priority: Priority.high,
       ),

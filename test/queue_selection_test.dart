@@ -2,12 +2,38 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:svitlo/app_localization.dart';
 import 'package:svitlo/app_storage_repository.dart';
 import 'package:svitlo/queue_lookup_repository.dart';
 import 'package:svitlo/main.dart';
 import 'package:svitlo/schedule_image_repository.dart';
 
 void main() {
+  testWidgets('renders localized tabs and settings in English', (tester) async {
+    await tester.pumpWidget(
+      AppLanguageScope(
+        languageCode: 'en',
+        child: MaterialApp(
+          home: SchedulePage(
+            languageCode: 'en',
+            loadSchedule: () async =>
+                OfficialScheduleImage(imageBytes: Uint8List(0)),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Schedule'), findsNWidgets(2));
+    expect(find.text('Official schedule for all queues'), findsOneWidget);
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    expect(find.text('App language'), findsOneWidget);
+    await tester.drag(find.byType(ListView).last, const Offset(0, -1500));
+    await tester.pumpAndSettle();
+    expect(find.text('Quick introduction'), findsOneWidget);
+  });
+
   testWidgets('separates schedule, queue selection, and settings into tabs', (
     tester,
   ) async {
@@ -34,6 +60,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Сповіщення'), findsOneWidget);
     expect(find.text('Знайти чергу'), findsNothing);
+  });
+
+  testWidgets('offers a saved theme choice and shows developer attribution', (
+    tester,
+  ) async {
+    ThemeMode? selectedTheme;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchedulePage(
+          loadSchedule: () async =>
+              OfficialScheduleImage(imageBytes: Uint8List(0)),
+          onThemeModeChanged: (mode) async => selectedTheme = mode,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Налаштування'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Тема оформлення'), findsOneWidget);
+    await tester.tap(find.byType(DropdownButtonFormField<ThemeMode>));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Темна').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Темна'), findsOneWidget);
+    expect(selectedTheme, ThemeMode.dark);
+    expect(tester.takeException(), isNull);
+
+    await tester.drag(find.byType(ListView).last, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    expect(find.text('Створив студент 3 курсу ІПЗ ЛНТУ'), findsOneWidget);
+    expect(find.text('extremeowen · GitHub'), findsOneWidget);
   });
 
   testWidgets('selects a house from official lookup results', (tester) async {

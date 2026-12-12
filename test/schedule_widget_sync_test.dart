@@ -76,6 +76,23 @@ void main() {
     expect(state.status, contains('вибрати свою чергу'));
   });
 
+  test('localizes widget state and exposes appearance preferences', () {
+    final state = buildScheduleWidgetState(
+      queue: '4.2',
+      intervals: intervals,
+      scheduleDay: ScheduleDay.today,
+      scheduleDate: DateTime(2026, 12, 12),
+      isFromCache: false,
+      now: DateTime(2026, 12, 12, 8),
+      languageCode: 'en',
+    );
+
+    expect(state.queue, 'Queue 4.2');
+    expect(state.status, 'An outage is possible according to the schedule');
+    expect(state.nextChange, 'Next change at 10:00');
+    expect(state.source, 'Official schedule');
+  });
+
   test('updates the widget by its fully qualified provider name', () async {
     TestWidgetsFlutterBinding.ensureInitialized();
     const channel = MethodChannel('home_widget');

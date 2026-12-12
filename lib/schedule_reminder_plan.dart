@@ -1,3 +1,4 @@
+import 'package:svitlo/app_localization.dart';
 import 'package:svitlo/queue_schedule_repository.dart';
 
 class ScheduleReminder {
@@ -22,6 +23,9 @@ List<ScheduleReminder> planScheduleReminders({
   required DateTime scheduleDate,
   required DateTime now,
   Duration leadTime = const Duration(minutes: 15),
+  bool notifyBeforeOutages = true,
+  bool notifyBeforeRestoration = true,
+  String languageCode = 'uk',
 }) {
   final reminders = <ScheduleReminder>[];
   final date = DateTime(
@@ -36,6 +40,7 @@ List<ScheduleReminder> planScheduleReminders({
     if (previous.availability == current.availability) continue;
 
     final isOutage = current.availability == PowerAvailability.outage;
+    if (isOutage ? !notifyBeforeOutages : !notifyBeforeRestoration) continue;
     final eventAt = date.add(Duration(minutes: current.startMinute));
     final triggerAt = eventAt.subtract(leadTime);
     if (!triggerAt.isAfter(now)) continue;
@@ -45,11 +50,17 @@ List<ScheduleReminder> planScheduleReminders({
         id: current.startMinute + 1,
         triggerAt: triggerAt,
         eventAt: eventAt,
-        title: isOutage ? 'Можливе відключення' : 'Можливе відновлення',
-        body: isOutage
-            ? 'Черга $queue: за графіком відключення о ${_formatTime(eventAt)}.'
-            : 'Черга $queue: за графіком живлення має відновитися о '
-                  '${_formatTime(eventAt)}.',
+        title: localizeAppText(
+          isOutage ? 'Можливе відключення' : 'Можливе відновлення',
+          languageCode,
+        ),
+        body: localizeAppText(
+          isOutage
+              ? 'Черга $queue: за графіком відключення о ${_formatTime(eventAt)}.'
+              : 'Черга $queue: за графіком живлення має відновитися о '
+                    '${_formatTime(eventAt)}.',
+          languageCode,
+        ),
       ),
     );
   }

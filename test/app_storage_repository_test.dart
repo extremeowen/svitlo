@@ -91,6 +91,24 @@ void main() {
     expect(await storage.readNotificationsEnabled(), isFalse);
   });
 
+  test('persists supported theme modes and rejects invalid values', () async {
+    expect(await storage.readThemeMode(), isNull);
+
+    await storage.saveThemeMode('dark');
+    expect(await storage.readThemeMode(), 'dark');
+
+    await expectLater(
+      storage.saveThemeMode('neon'),
+      throwsA(isA<AppStorageException>()),
+    );
+    await File('${directory.path}${Platform.pathSeparator}theme_mode.txt')
+        .writeAsString('neon');
+    await expectLater(
+      storage.readThemeMode(),
+      throwsA(isA<AppStorageException>()),
+    );
+  });
+
   test('stores recent addresses and favorites locally', () async {
     const first = SavedAddress(
       locality: 'Луцьк',
@@ -199,5 +217,88 @@ void main() {
       storage.readSelectedQueue(),
       throwsA(isA<AppStorageException>()),
     );
+  });
+
+  test('persists supported app languages and rejects unknown values', () async {
+    expect(await storage.readLanguageCode(), 'uk');
+
+    await storage.saveLanguageCode('en');
+    expect(await storage.readLanguageCode(), 'en');
+
+    await expectLater(
+      storage.saveLanguageCode('fr'),
+      throwsA(isA<AppStorageException>()),
+    );
+  });
+
+  test('persists validated reminder and widget appearance settings', () async {
+    expect((await storage.readReminderSettings()).leadTimeMinutes, 15);
+    expect((await storage.readWidgetAppearance()).accent, 'orange');
+
+    const reminders = ReminderSettings(
+      leadTimeMinutes: 5,
+      notifyBeforeOutages: false,
+      notifyBeforeRestoration: true,
+    );
+    const appearance = WidgetAppearanceSettings(
+      accent: 'blue',
+      background: 'light',
+      showNextChange: false,
+      showSource: true,
+    );
+    await storage.saveReminderSettings(reminders);
+    await storage.saveWidgetAppearance(appearance);
+
+    final savedReminders = await storage.readReminderSettings();
+    expect(savedReminders.leadTimeMinutes, reminders.leadTimeMinutes);
+    expect(savedReminders.notifyBeforeOutages, reminders.notifyBeforeOutages);
+    expect(
+      savedReminders.notifyBeforeRestoration,
+      reminders.notifyBeforeRestoration,
+    );
+    final savedAppearance = await storage.readWidgetAppearance();
+    expect(savedAppearance.accent, appearance.accent);
+    expect(savedAppearance.background, appearance.background);
+    expect(savedAppearance.showNextChange, appearance.showNextChange);
+    expect(savedAppearance.showSource, appearance.showSource);
+    await expectLater(
+      storage.saveReminderSettings(const ReminderSettings(leadTimeMinutes: 10)),
+      throwsA(isA<AppStorageException>()),
+    );
+  });
+
+  test('bounds and clears local schedule change history', () async {
+    final firstDate = DateTime(2026, 12, 12);
+    for (
+      var index = 0;
+      index < AppStorageRepository.maxScheduleHistoryEntries + 2;
+      index++
+    ) {
+      await storage.recordScheduleChange(
+        ScheduleChangeEntry(
+          detectedAt: firstDate.add(Duration(minutes: index)),
+          scheduleDate: firstDate,
+          publishedAt: firstDate,
+          queue: '4.2',
+        ),
+      );
+    }
+
+    final history = await storage.readScheduleChangeHistory();
+    expect(history, hasLength(AppStorageRepository.maxScheduleHistoryEntries));
+    expect(
+      history.first.detectedAt,
+      firstDate.add(const Duration(minutes: 51)),
+    );
+
+    await storage.clearScheduleChangeHistory();
+    expect(await storage.readScheduleChangeHistory(), isEmpty);
+  });
+
+  test('persists completion of the introductory guide', () async {
+    expect(await storage.readIntroGuideCompleted(), isFalse);
+
+    await storage.saveIntroGuideCompleted(true);
+    expect(await storage.readIntroGuideCompleted(), isTrue);
   });
 }

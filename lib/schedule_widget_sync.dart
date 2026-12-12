@@ -1,4 +1,6 @@
 import 'package:home_widget/home_widget.dart';
+import 'package:svitlo/app_localization.dart';
+import 'package:svitlo/app_storage_repository.dart';
 import 'package:svitlo/queue_schedule_repository.dart';
 import 'package:svitlo/schedule_image_repository.dart';
 
@@ -26,17 +28,21 @@ ScheduleWidgetState buildScheduleWidgetState({
   required DateTime? scheduleDate,
   required bool isFromCache,
   required DateTime now,
+  String languageCode = 'uk',
 }) {
   if (queue == null) {
-    return const ScheduleWidgetState(
-      queue: 'Чергу не обрано',
-      status: 'Відкрийте застосунок, щоб вибрати свою чергу.',
+    return ScheduleWidgetState(
+      queue: localizeAppText('Чергу не обрано', languageCode),
+      status: localizeAppText(
+        'Відкрийте застосунок, щоб вибрати свою чергу.',
+        languageCode,
+      ),
       nextChange: '',
       source: '',
     );
   }
 
-  final queueLabel = 'Черга $queue';
+  final queueLabel = localizeAppText('Черга $queue', languageCode);
   if (scheduleDay != ScheduleDay.today ||
       scheduleDate == null ||
       !_sameDate(scheduleDate, now) ||
@@ -44,7 +50,10 @@ ScheduleWidgetState buildScheduleWidgetState({
       intervals.isEmpty) {
     return ScheduleWidgetState(
       queue: queueLabel,
-      status: 'Відкрийте застосунок, щоб оновити графік.',
+      status: localizeAppText(
+        'Відкрийте застосунок, щоб оновити графік.',
+        languageCode,
+      ),
       nextChange: '',
       source: '',
     );
@@ -57,9 +66,12 @@ ScheduleWidgetState buildScheduleWidgetState({
   if (current.isEmpty) {
     return ScheduleWidgetState(
       queue: queueLabel,
-      status: 'Немає даних на цей час.',
+      status: localizeAppText('Немає даних на цей час.', languageCode),
       nextChange: '',
-      source: isFromCache ? 'Кешовані дані' : 'Офіційний графік',
+      source: localizeAppText(
+        isFromCache ? 'Кешовані дані' : 'Офіційний графік',
+        languageCode,
+      ),
     );
   }
 
@@ -74,11 +86,17 @@ ScheduleWidgetState buildScheduleWidgetState({
       : 'Наступна зміна о ${_formatMinute(next.first.startMinute)}';
   return ScheduleWidgetState(
     queue: queueLabel,
-    status: currentAvailability == PowerAvailability.available
-        ? 'За графіком світло є'
-        : 'За графіком можливе відключення',
-    nextChange: nextChange,
-    source: isFromCache ? 'Кешовані дані' : 'Офіційний графік',
+    status: localizeAppText(
+      currentAvailability == PowerAvailability.available
+          ? 'За графіком світло є'
+          : 'За графіком можливе відключення',
+      languageCode,
+    ),
+    nextChange: localizeAppText(nextChange, languageCode),
+    source: localizeAppText(
+      isFromCache ? 'Кешовані дані' : 'Офіційний графік',
+      languageCode,
+    ),
   );
 }
 
@@ -86,6 +104,8 @@ Future<void> syncScheduleWidget({
   required String? queue,
   required OfficialScheduleImage? schedule,
   required DateTime now,
+  String languageCode = 'uk',
+  WidgetAppearanceSettings appearance = const WidgetAppearanceSettings(),
 }) async {
   final intervals =
       queue != null && schedule != null && schedule.day == ScheduleDay.today
@@ -98,12 +118,24 @@ Future<void> syncScheduleWidget({
     scheduleDate: schedule?.scheduleDate,
     isFromCache: schedule?.isFromCache ?? false,
     now: now,
+    languageCode: languageCode,
   );
   await HomeWidget.saveWidgetData<String>('queue', state.queue);
   await HomeWidget.saveWidgetData<String>('status', state.status);
   await HomeWidget.saveWidgetData<String>('nextChange', state.nextChange);
   await HomeWidget.saveWidgetData<String>('source', state.source);
   await HomeWidget.saveWidgetData<String>('updatedAt', _formatTime(now));
+  await HomeWidget.saveWidgetData<String>('widgetAccent', appearance.accent);
+  await HomeWidget.saveWidgetData<String>('languageCode', languageCode);
+  await HomeWidget.saveWidgetData<String>(
+    'widgetBackground',
+    appearance.background,
+  );
+  await HomeWidget.saveWidgetData<bool>(
+    'showNextChange',
+    appearance.showNextChange,
+  );
+  await HomeWidget.saveWidgetData<bool>('showSource', appearance.showSource);
   await HomeWidget.updateWidget(
     qualifiedAndroidName: scheduleWidgetProviderName,
   );

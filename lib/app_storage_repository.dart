@@ -81,6 +81,105 @@ class AddressBook {
   final List<SavedAddress> recents;
 }
 
+class ReminderSettings {
+  const ReminderSettings({
+    this.leadTimeMinutes = 15,
+    this.notifyBeforeOutages = true,
+    this.notifyBeforeRestoration = true,
+  });
+
+  static const supportedLeadTimes = {5, 15, 30};
+
+  final int leadTimeMinutes;
+  final bool notifyBeforeOutages;
+  final bool notifyBeforeRestoration;
+}
+
+class WidgetAppearanceSettings {
+  const WidgetAppearanceSettings({
+    this.accent = 'orange',
+    this.background = 'dark',
+    this.showNextChange = true,
+    this.showSource = true,
+  });
+
+  static const supportedAccents = {'orange', 'blue', 'green', 'purple'};
+  static const supportedBackgrounds = {'dark', 'light'};
+
+  final String accent;
+  final String background;
+  final bool showNextChange;
+  final bool showSource;
+}
+
+class ScheduleChangeEntry {
+  const ScheduleChangeEntry({
+    required this.detectedAt,
+    required this.scheduleDate,
+    required this.publishedAt,
+    this.queue,
+  });
+
+  final DateTime detectedAt;
+  final DateTime scheduleDate;
+  final DateTime? publishedAt;
+  final String? queue;
+
+  Map<String, Object?> toJson() => {
+    'detectedAt': detectedAt.toIso8601String(),
+    'scheduleDate': scheduleDate.toIso8601String(),
+    'publishedAt': publishedAt?.toIso8601String(),
+    'queue': queue,
+  };
+
+  factory ScheduleChangeEntry.fromJson(Object? value) {
+    if (value is! Map<String, dynamic>) {
+      throw const AppStorageException(
+        'Запис історії змін має некоректний формат.',
+      );
+    }
+
+    DateTime readDate(String key) {
+      final raw = value[key];
+      if (raw is! String) {
+        throw const AppStorageException(
+          'Запис історії змін містить некоректну дату.',
+        );
+      }
+      final parsed = DateTime.tryParse(raw);
+      if (parsed == null) {
+        throw const AppStorageException(
+          'Запис історії змін містить некоректну дату.',
+        );
+      }
+      return parsed;
+    }
+
+    final publishedAt = value['publishedAt'];
+    final queue = value['queue'];
+    if ((publishedAt != null && publishedAt is! String) ||
+        (queue != null && queue is! String)) {
+      throw const AppStorageException(
+        'Запис історії змін містить некоректні дані.',
+      );
+    }
+    final parsedPublishedAt = publishedAt == null
+        ? null
+        : DateTime.tryParse(publishedAt as String);
+    if (publishedAt != null && parsedPublishedAt == null) {
+      throw const AppStorageException(
+        'Запис історії змін містить некоректну дату.',
+      );
+    }
+    return ScheduleChangeEntry(
+      detectedAt: readDate('detectedAt'),
+      scheduleDate: readDate('scheduleDate'),
+      publishedAt: parsedPublishedAt,
+      queue: queue as String?,
+    );
+  }
+}
+
 class AppStorageRepository {
   AppStorageRepository({Future<Directory> Function()? directoryProvider})
     : _directoryProvider = directoryProvider ?? getApplicationSupportDirectory;
@@ -93,6 +192,13 @@ class AppStorageRepository {
   static const _tomorrowScheduleFileName = 'last_schedule_tomorrow.json';
   static const _notificationsFileName = 'notifications_enabled.txt';
   static const _addressBookFileName = 'address_book.json';
+  static const _themeModeFileName = 'theme_mode.txt';
+  static const _languageCodeFileName = 'language_code.txt';
+  static const _reminderSettingsFileName = 'reminder_settings.json';
+  static const _widgetAppearanceFileName = 'widget_appearance.json';
+  static const _scheduleHistoryFileName = 'schedule_change_history.json';
+  static const _introGuideFileName = 'intro_guide_completed.txt';
+  static const int maxScheduleHistoryEntries = 50;
 
   final Future<Directory> Function() _directoryProvider;
   Future<void> _addressBookOperationQueue = Future<void>.value();
@@ -138,6 +244,207 @@ class AppStorageRepository {
   Future<void> saveNotificationsEnabled(bool enabled) async {
     final file = await _file(_notificationsFileName);
     await file.writeAsString('$enabled', flush: true);
+  }
+
+  Future<String?> readThemeMode() async {
+    final file = await _file(_themeModeFileName);
+    if (!await file.exists()) return null;
+
+    final value = (await file.readAsString()).trim();
+    if (!const {'system', 'light', 'dark'}.contains(value)) {
+      throw const AppStorageException(
+        'Збережене налаштування теми має некоректний формат.',
+      );
+    }
+    return value;
+  }
+
+  Future<void> saveThemeMode(String mode) async {
+    if (!const {'system', 'light', 'dark'}.contains(mode)) {
+      throw const AppStorageException(
+        'Не вдалося зберегти невідомий режим теми.',
+      );
+    }
+    final file = await _file(_themeModeFileName);
+    await file.writeAsString(mode, flush: true);
+  }
+
+  Future<String> readLanguageCode() async {
+    final file = await _file(_languageCodeFileName);
+    if (!await file.exists()) return 'uk';
+
+    final value = (await file.readAsString()).trim();
+    if (!const {'uk', 'en'}.contains(value)) {
+      throw const AppStorageException(
+        'Збережене налаштування мови має некоректний формат.',
+      );
+    }
+    return value;
+  }
+
+  Future<void> saveLanguageCode(String languageCode) async {
+    if (!const {'uk', 'en'}.contains(languageCode)) {
+      throw const AppStorageException(
+        'Не вдалося зберегти невідому мову інтерфейсу.',
+      );
+    }
+    final file = await _file(_languageCodeFileName);
+    await file.writeAsString(languageCode, flush: true);
+  }
+
+  Future<ReminderSettings> readReminderSettings() async {
+    final file = await _file(_reminderSettingsFileName);
+    if (!await file.exists()) return const ReminderSettings();
+    final decoded = await _readJson(file, 'Налаштування нагадувань');
+    if (decoded is! Map<String, dynamic> ||
+        decoded['version'] != 1 ||
+        !ReminderSettings.supportedLeadTimes.contains(
+          decoded['leadTimeMinutes'],
+        ) ||
+        decoded['notifyBeforeOutages'] is! bool ||
+        decoded['notifyBeforeRestoration'] is! bool) {
+      throw const AppStorageException(
+        'Збережені налаштування нагадувань мають некоректний формат.',
+      );
+    }
+    return ReminderSettings(
+      leadTimeMinutes: decoded['leadTimeMinutes']! as int,
+      notifyBeforeOutages: decoded['notifyBeforeOutages']! as bool,
+      notifyBeforeRestoration: decoded['notifyBeforeRestoration']! as bool,
+    );
+  }
+
+  Future<void> saveReminderSettings(ReminderSettings settings) async {
+    if (!ReminderSettings.supportedLeadTimes.contains(
+      settings.leadTimeMinutes,
+    )) {
+      throw const AppStorageException(
+        'Не вдалося зберегти інтервал нагадування.',
+      );
+    }
+    final file = await _file(_reminderSettingsFileName);
+    await file.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'leadTimeMinutes': settings.leadTimeMinutes,
+        'notifyBeforeOutages': settings.notifyBeforeOutages,
+        'notifyBeforeRestoration': settings.notifyBeforeRestoration,
+      }),
+      flush: true,
+    );
+  }
+
+  Future<WidgetAppearanceSettings> readWidgetAppearance() async {
+    final file = await _file(_widgetAppearanceFileName);
+    if (!await file.exists()) return const WidgetAppearanceSettings();
+    final decoded = await _readJson(file, 'Налаштування віджета');
+    if (decoded is! Map<String, dynamic> ||
+        decoded['version'] != 1 ||
+        decoded['accent'] is! String ||
+        !WidgetAppearanceSettings.supportedAccents.contains(
+          decoded['accent'],
+        ) ||
+        decoded['background'] is! String ||
+        !WidgetAppearanceSettings.supportedBackgrounds.contains(
+          decoded['background'],
+        ) ||
+        decoded['showNextChange'] is! bool ||
+        decoded['showSource'] is! bool) {
+      throw const AppStorageException(
+        'Збережені налаштування віджета мають некоректний формат.',
+      );
+    }
+    return WidgetAppearanceSettings(
+      accent: decoded['accent']! as String,
+      background: decoded['background']! as String,
+      showNextChange: decoded['showNextChange']! as bool,
+      showSource: decoded['showSource']! as bool,
+    );
+  }
+
+  Future<void> saveWidgetAppearance(WidgetAppearanceSettings settings) async {
+    if (!WidgetAppearanceSettings.supportedAccents.contains(settings.accent) ||
+        !WidgetAppearanceSettings.supportedBackgrounds.contains(
+          settings.background,
+        )) {
+      throw const AppStorageException(
+        'Не вдалося зберегти невідомий стиль віджета.',
+      );
+    }
+    final file = await _file(_widgetAppearanceFileName);
+    await file.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'accent': settings.accent,
+        'background': settings.background,
+        'showNextChange': settings.showNextChange,
+        'showSource': settings.showSource,
+      }),
+      flush: true,
+    );
+  }
+
+  Future<List<ScheduleChangeEntry>> readScheduleChangeHistory() async {
+    final file = await _file(_scheduleHistoryFileName);
+    if (!await file.exists()) return const [];
+    final decoded = await _readJson(file, 'Історія змін графіка');
+    if (decoded is! Map<String, dynamic> ||
+        decoded['version'] != 1 ||
+        decoded['entries'] is! List) {
+      throw const AppStorageException(
+        'Збережена історія змін має некоректний формат.',
+      );
+    }
+    final entries = (decoded['entries']! as List<Object?>)
+        .map(ScheduleChangeEntry.fromJson)
+        .toList();
+    if (entries.length > maxScheduleHistoryEntries) {
+      throw const AppStorageException(
+        'Збережена історія змін перевищує допустимий розмір.',
+      );
+    }
+    return entries;
+  }
+
+  Future<List<ScheduleChangeEntry>> recordScheduleChange(
+    ScheduleChangeEntry entry,
+  ) async {
+    final entries = await readScheduleChangeHistory();
+    final updated = [
+      entry,
+      ...entries,
+    ].take(maxScheduleHistoryEntries).toList();
+    final file = await _file(_scheduleHistoryFileName);
+    await file.writeAsString(
+      jsonEncode({
+        'version': 1,
+        'entries': updated.map((item) => item.toJson()).toList(),
+      }),
+      flush: true,
+    );
+    return updated;
+  }
+
+  Future<void> clearScheduleChangeHistory() async {
+    final file = await _file(_scheduleHistoryFileName);
+    if (await file.exists()) await file.delete();
+  }
+
+  Future<bool> readIntroGuideCompleted() async {
+    final file = await _file(_introGuideFileName);
+    if (!await file.exists()) return false;
+    final value = (await file.readAsString()).trim();
+    if (value != 'true' && value != 'false') {
+      throw const AppStorageException(
+        'Збережений стан вступного гіда має некоректний формат.',
+      );
+    }
+    return value == 'true';
+  }
+
+  Future<void> saveIntroGuideCompleted(bool completed) async {
+    final file = await _file(_introGuideFileName);
+    await file.writeAsString('$completed', flush: true);
   }
 
   Future<AddressBook> readAddressBook() async {
@@ -319,6 +626,16 @@ class AppStorageRepository {
       }),
       flush: true,
     );
+  }
+
+  Future<Object?> _readJson(File file, String description) async {
+    try {
+      return jsonDecode(await file.readAsString());
+    } on FormatException {
+      throw AppStorageException(
+        '$description пошкоджені й не можуть бути прочитані.',
+      );
+    }
   }
 
   Future<AddressBook> _serializeAddressBook(
