@@ -101,6 +101,11 @@ void main() {
   testWidgets('manually selects a queue without entering an address', (
     tester,
   ) async {
+    tester.view.physicalSize = const Size(320, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
     await tester.pumpWidget(
       MaterialApp(
         home: SchedulePage(
@@ -117,6 +122,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Обрати свою чергу ГПВ'), findsOneWidget);
+    expect(find.text('Підчерга'), findsOneWidget);
+    expect(tester.takeException(), isNull);
     await tester.tap(find.byType(DropdownButtonFormField<String>));
     await tester.pumpAndSettle();
     await tester.tap(find.text('1.1').last);

@@ -1193,12 +1193,12 @@ class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
         ),
         const SizedBox(height: 8),
         DropdownButtonFormField<String>(
+          isExpanded: true,
           key: ValueKey(_manualQueue),
           initialValue: _manualQueue,
           decoration: const InputDecoration(
-            labelText: 'Черга та підчерга',
+            labelText: 'Підчерга',
             prefixIcon: Icon(Icons.electric_bolt_outlined),
-            isDense: true,
           ),
           items: [
             for (var queue = 1; queue <= 6; queue++)
