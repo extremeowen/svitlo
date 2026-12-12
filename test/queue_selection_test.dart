@@ -6,6 +6,34 @@ import 'package:svitlo/main.dart';
 import 'package:svitlo/schedule_image_repository.dart';
 
 void main() {
+  testWidgets('separates schedule, queue selection, and settings into tabs', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SchedulePage(
+          loadSchedule: () async =>
+              OfficialScheduleImage(imageBytes: Uint8List(0)),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.text('Офіційний графік усіх черг'), findsOneWidget);
+    expect(find.text('Знайти чергу'), findsNothing);
+
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
+    expect(find.text('Знайти чергу'), findsOneWidget);
+    expect(find.text('Сповіщення'), findsNothing);
+
+    await tester.tap(find.text('Налаштування'));
+    await tester.pumpAndSettle();
+    expect(find.text('Сповіщення'), findsOneWidget);
+    expect(find.text('Знайти чергу'), findsNothing);
+  });
+
   testWidgets('manually selects a queue without entering an address', (
     tester,
   ) async {
@@ -19,6 +47,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Обрати чергу вручну'));
     await tester.pumpAndSettle();
 
@@ -90,6 +120,12 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Черга'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Налаштування'));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
 

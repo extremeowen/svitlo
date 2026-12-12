@@ -137,6 +137,7 @@ class _SchedulePageState extends State<SchedulePage>
   String? _savedQueue;
   String? _selectedQueue;
   ScheduleDay _selectedDay = ScheduleDay.today;
+  int _selectedTabIndex = 0;
   OfficialScheduleImage? _latestSchedule;
   bool _notificationsEnabled = false;
   Timer? _refreshTimer;
@@ -375,6 +376,7 @@ class _SchedulePageState extends State<SchedulePage>
     setState(() {
       _savedQueue = queue;
       _selectedQueue = queue;
+      if (queue != null) _selectedTabIndex = 0;
     });
     if (_storage != null) unawaited(_saveSelectedQueue(queue));
     if (queue == null && _notificationsEnabled) {
@@ -439,99 +441,204 @@ class _SchedulePageState extends State<SchedulePage>
 
   @override
   Widget build(BuildContext context) {
+    const pageTitles = ['Графік', 'Моя черга', 'Налаштування'];
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Графік відключень'),
+        title: Text(pageTitles[_selectedTabIndex]),
         actions: [
-          if (!kIsWeb && Platform.isAndroid)
+          if (_selectedTabIndex == 0) ...[
             IconButton(
-              onPressed: _toggleNotifications,
-              tooltip: _notificationsEnabled
-                  ? 'Вимкнути нагадування'
-                  : 'Увімкнути нагадування',
-              icon: Icon(
-                _notificationsEnabled
-                    ? Icons.notifications_active_outlined
-                    : Icons.notifications_none_outlined,
-              ),
+              onPressed: _openOfficialSchedule,
+              tooltip: 'Відкрити офіційний графік на сайті',
+              icon: const Icon(Icons.open_in_new),
             ),
-          IconButton(
-            onPressed: _openOfficialSchedule,
-            tooltip: 'Відкрити офіційний графік на сайті',
-            icon: const Icon(Icons.open_in_new),
+            IconButton(
+              onPressed: _reload,
+              tooltip: 'Оновити графік',
+              icon: _isRefreshing
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.refresh),
+            ),
+          ],
+        ],
+      ),
+      body: IndexedStack(
+        index: _selectedTabIndex,
+        children: [_buildScheduleTab(), _buildQueueTab(), _buildSettingsTab()],
+      ),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _selectedTabIndex,
+        onDestinationSelected: (index) {
+          setState(() => _selectedTabIndex = index);
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.calendar_month_outlined),
+            selectedIcon: Icon(Icons.calendar_month),
+            label: 'Графік',
           ),
-          IconButton(
-            onPressed: _reload,
-            tooltip: 'Оновити графік',
-            icon: _isRefreshing
-                ? const SizedBox.square(
-                    dimension: 20,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
+          NavigationDestination(
+            icon: Icon(Icons.location_searching),
+            selectedIcon: Icon(Icons.location_on),
+            label: 'Черга',
           ),
-          IconButton(
-            onPressed: _showPrivacyInfo,
-            tooltip: 'Про застосунок і дані',
-            icon: const Icon(Icons.info_outline),
+          NavigationDestination(
+            icon: Icon(Icons.settings_outlined),
+            selectedIcon: Icon(Icons.settings),
+            label: 'Налаштування',
           ),
         ],
       ),
-      body: CustomScrollView(
-        slivers: [
-          SliverToBoxAdapter(
-            child: _ScheduleHeader(selectedQueue: _selectedQueue),
+    );
+  }
+
+  Widget _buildScheduleTab() {
+    return CustomScrollView(
+      slivers: [
+        SliverToBoxAdapter(
+          child: _ScheduleHeader(selectedQueue: _selectedQueue),
+        ),
+        const SliverToBoxAdapter(child: _ForecastNotice()),
+        SliverToBoxAdapter(
+          child: _ScheduleDayPicker(
+            selectedDay: _selectedDay,
+            onChanged: _selectDay,
           ),
-          SliverToBoxAdapter(
-            child: _AddressQueueSearchPanel(
-              initialSavedQueue: _savedQueue,
-              onSelectionChanged: _onQueueSelectionChanged,
-            ),
-          ),
-          const SliverToBoxAdapter(child: _ForecastNotice()),
-          SliverToBoxAdapter(
-            child: _ScheduleDayPicker(
-              selectedDay: _selectedDay,
-              onChanged: _selectDay,
-            ),
-          ),
-          SliverFillRemaining(
-            hasScrollBody: true,
-            child: FutureBuilder<OfficialScheduleImage>(
-              future: _scheduleFuture,
-              builder: (context, snapshot) {
-                final schedule = snapshot.data;
-                if (schedule == null &&
-                    snapshot.connectionState != ConnectionState.done) {
-                  return const Center(child: CircularProgressIndicator());
-                }
-                if (schedule == null && snapshot.hasError) {
-                  final error = snapshot.error;
-                  return _LoadError(
-                    message: error is ScheduleSourceException
-                        ? error.message
-                        : 'Не вдалося завантажити графік. Перевірте інтернет '
-                              'та спробуйте ще раз.',
-                    onRetry: _reload,
-                  );
-                }
-                if (schedule == null) {
-                  return _LoadError(
-                    message: 'Офіційний сервіс не повернув графік.',
-                    onRetry: _reload,
-                  );
-                }
-                return _ScheduleImageView(
-                  schedule: schedule,
-                  selectedQueue: _selectedQueue,
-                  refreshError: snapshot.error,
-                  notificationsEnabled: _notificationsEnabled,
+        ),
+        SliverFillRemaining(
+          hasScrollBody: true,
+          child: FutureBuilder<OfficialScheduleImage>(
+            future: _scheduleFuture,
+            builder: (context, snapshot) {
+              final schedule = snapshot.data;
+              if (schedule == null &&
+                  snapshot.connectionState != ConnectionState.done) {
+                return const Center(child: CircularProgressIndicator());
+              }
+              if (schedule == null && snapshot.hasError) {
+                final error = snapshot.error;
+                return _LoadError(
+                  message: error is ScheduleSourceException
+                      ? error.message
+                      : 'Не вдалося завантажити графік. Перевірте інтернет '
+                            'та спробуйте ще раз.',
+                  onRetry: _reload,
                 );
-              },
+              }
+              if (schedule == null) {
+                return _LoadError(
+                  message: 'Офіційний сервіс не повернув графік.',
+                  onRetry: _reload,
+                );
+              }
+              return _ScheduleImageView(
+                schedule: schedule,
+                selectedQueue: _selectedQueue,
+                refreshError: snapshot.error,
+                notificationsEnabled: _notificationsEnabled,
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildQueueTab() {
+    return ListView(
+      padding: const EdgeInsets.only(bottom: 16),
+      children: [
+        _ScheduleHeader(selectedQueue: _selectedQueue),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: Text(
+            'Знайдіть чергу за адресою або виберіть її вручну.',
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
             ),
           ),
-        ],
-      ),
+        ),
+        _AddressQueueSearchPanel(
+          initialSavedQueue: _savedQueue,
+          onSelectionChanged: _onQueueSelectionChanged,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSettingsTab() {
+    final supportsNotifications = !kIsWeb && Platform.isAndroid;
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      children: [
+        Text('Сповіщення', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Card(
+          child: supportsNotifications
+              ? SwitchListTile(
+                  secondary: Icon(
+                    _notificationsEnabled
+                        ? Icons.notifications_active_outlined
+                        : Icons.notifications_none_outlined,
+                  ),
+                  title: const Text('Нагадувати про зміни'),
+                  subtitle: Text(
+                    _notificationsEnabled
+                        ? 'Увімкнено. Нагадування спираються на останній '
+                              'завантажений графік.'
+                        : 'Локальне сповіщення за 15 хв до запланованої зміни.',
+                  ),
+                  value: _notificationsEnabled,
+                  onChanged: (enabled) {
+                    if (enabled != _notificationsEnabled) {
+                      unawaited(_toggleNotifications());
+                    }
+                  },
+                )
+              : const ListTile(
+                  leading: Icon(Icons.notifications_none_outlined),
+                  title: Text('Нагадування доступні в Android-застосунку'),
+                ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          child: Text(
+            'Потрібна вибрана черга та графік на сьогодні. '
+            'У фоні графік не оновлюється, а Android може затримати '
+            'сповіщення.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+        const SizedBox(height: 24),
+        Text('Джерела та дані', style: Theme.of(context).textTheme.titleLarge),
+        const SizedBox(height: 8),
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.open_in_new),
+                title: const Text('Офіційне джерело'),
+                subtitle: const Text('Відкрити сайт Волиньобленерго'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => unawaited(_openOfficialSchedule()),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.privacy_tip_outlined),
+                title: const Text('Конфіденційність і дані'),
+                subtitle: const Text('Як застосунок використовує дані'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _showPrivacyInfo,
+              ),
+            ],
+          ),
+        ),
+      ],
     );
   }
 }
