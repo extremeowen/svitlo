@@ -104,7 +104,9 @@ Future<void> syncScheduleWidget({
   await HomeWidget.saveWidgetData<String>('nextChange', state.nextChange);
   await HomeWidget.saveWidgetData<String>('source', state.source);
   await HomeWidget.saveWidgetData<String>('updatedAt', _formatTime(now));
-  await HomeWidget.updateWidget(androidName: scheduleWidgetProviderName);
+  await HomeWidget.updateWidget(
+    qualifiedAndroidName: scheduleWidgetProviderName,
+  );
 }
 
 bool _sameDate(DateTime first, DateTime second) =>

@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:svitlo/app_storage_repository.dart';
@@ -315,8 +315,12 @@ class _SchedulePageState extends State<SchedulePage>
       );
     } on ScheduleSourceException catch (error) {
       _showStorageWarning('Не вдалося оновити віджет: ${error.message}');
-    } on PlatformException catch (error) {
-      _showStorageWarning('Не вдалося оновити віджет: $error');
+    } on PlatformException catch (error, stackTrace) {
+      debugPrint('Could not update the Android home-screen widget: $error');
+      debugPrintStack(stackTrace: stackTrace);
+      _showStorageWarning(
+        'Не вдалося оновити віджет. Перезапустіть застосунок і спробуйте ще раз.',
+      );
     }
   }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:svitlo/queue_schedule_repository.dart';
 import 'package:svitlo/schedule_image_repository.dart';
@@ -73,5 +74,29 @@ void main() {
 
     expect(state.queue, 'Чергу не обрано');
     expect(state.status, contains('вибрати свою чергу'));
+  });
+
+  test('updates the widget by its fully qualified provider name', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const channel = MethodChannel('home_widget');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final calls = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    await syncScheduleWidget(
+      queue: null,
+      schedule: null,
+      now: DateTime(2026, 12, 12, 8),
+    );
+
+    final updateCall = calls.lastWhere((call) => call.method == 'updateWidget');
+    final arguments = updateCall.arguments! as Map<Object?, Object?>;
+    expect(arguments['qualifiedAndroidName'], scheduleWidgetProviderName);
+    expect(arguments['android'], isNull);
   });
 }
