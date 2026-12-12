@@ -36,24 +36,82 @@ class VolynOutagesApp extends StatelessWidget {
     return MaterialApp(
       title: 'Відключення Волині',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFF9E32),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFF9E32),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: _buildAppTheme(Brightness.light),
+      darkTheme: _buildAppTheme(Brightness.dark),
       themeMode: ThemeMode.system,
       home: kIsWeb ? const ScheduleBrowserFallback() : const SchedulePage(),
     );
   }
+}
+
+ThemeData _buildAppTheme(Brightness brightness) {
+  final colorScheme = ColorScheme.fromSeed(
+    seedColor: const Color(0xFFFF9E32),
+    brightness: brightness,
+  );
+  final isLight = brightness == Brightness.light;
+  final pageColor = isLight ? const Color(0xFFF5F5F7) : const Color(0xFF1C1C1E);
+  final cardColor = isLight ? Colors.white : const Color(0xFF2C2C2E);
+  final inputColor = isLight
+      ? const Color(0xFFF0F0F2)
+      : const Color(0xFF38383A);
+  final cardShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.circular(18),
+    side: BorderSide(color: colorScheme.outlineVariant),
+  );
+
+  return ThemeData(
+    colorScheme: colorScheme,
+    scaffoldBackgroundColor: pageColor,
+    useMaterial3: true,
+    appBarTheme: AppBarTheme(
+      backgroundColor: pageColor,
+      surfaceTintColor: Colors.transparent,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      titleSpacing: 20,
+    ),
+    cardTheme: CardThemeData(
+      color: cardColor,
+      elevation: 0,
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      shape: cardShape,
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      backgroundColor: cardColor,
+      indicatorColor: colorScheme.secondaryContainer,
+      elevation: 0,
+      surfaceTintColor: Colors.transparent,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: inputColor,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: colorScheme.outlineVariant),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(14),
+        borderSide: BorderSide(color: colorScheme.primary, width: 1.5),
+      ),
+    ),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+    outlinedButtonTheme: OutlinedButtonThemeData(
+      style: OutlinedButton.styleFrom(
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      ),
+    ),
+  );
 }
 
 class ScheduleBrowserFallback extends StatelessWidget {
