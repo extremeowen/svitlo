@@ -1,0 +1,1603 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:svitlo/app_storage_repository.dart';
+import 'package:svitlo/queue_lookup_repository.dart';
+import 'package:svitlo/queue_schedule_repository.dart';
+import 'package:svitlo/schedule_notification_service.dart';
+import 'package:svitlo/schedule_reminder_plan.dart';
+import 'package:svitlo/schedule_image_repository.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+// This page is embedded by Volynoblenergo's official schedule page.
+const String scheduleWidgetUrl =
+    'https://voe-poweron.inneti.net/schedule_queues';
+const String officialSchedulePageUrl =
+    'https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/'
+    'hrafik-vidkliuchen/';
+const Duration _autoRefreshInterval = Duration(minutes: 5);
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb && Platform.isAndroid) {
+    await ScheduleNotificationService.instance.initialize();
+  }
+  runApp(const VolynOutagesApp());
+}
+
+class VolynOutagesApp extends StatelessWidget {
+  const VolynOutagesApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Відключення Волині',
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFFF9E32),
+          brightness: Brightness.light,
+        ),
+        useMaterial3: true,
+      ),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: const Color(0xFFFF9E32),
+          brightness: Brightness.dark,
+        ),
+        useMaterial3: true,
+      ),
+      themeMode: ThemeMode.system,
+      home: kIsWeb ? const ScheduleBrowserFallback() : const SchedulePage(),
+    );
+  }
+}
+
+class ScheduleBrowserFallback extends StatelessWidget {
+  const ScheduleBrowserFallback({super.key});
+
+  Future<void> _openOfficialSchedule(BuildContext context) async {
+    final opened = await launchUrl(
+      Uri.parse(scheduleWidgetUrl),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened && context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Не вдалося відкрити офіційний сайт.')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Графік відключень')),
+      body: Column(
+        children: [
+          const _ForecastNotice(),
+          Expanded(
+            child: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      Icons.open_in_browser,
+                      size: 48,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(height: 16),
+                    Text(
+                      'Вбудований перегляд графіка доступний у мобільному '
+                      'застосунку. У браузері відкрийте офіційний сайт окремо.',
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 16),
+                    FilledButton.icon(
+                      onPressed: () => _openOfficialSchedule(context),
+                      icon: const Icon(Icons.open_in_new),
+                      label: const Text('Відкрити офіційний графік'),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class SchedulePage extends StatefulWidget {
+  const SchedulePage({
+    super.key,
+    this.loadSchedule,
+    this.loadScheduleForDay,
+    this.storage,
+  });
+
+  final Future<OfficialScheduleImage> Function()? loadSchedule;
+  final Future<OfficialScheduleImage> Function(ScheduleDay day)?
+  loadScheduleForDay;
+  final AppStorageRepository? storage;
+
+  @override
+  State<SchedulePage> createState() => _SchedulePageState();
+}
+
+class _SchedulePageState extends State<SchedulePage>
+    with WidgetsBindingObserver {
+  late Future<OfficialScheduleImage> _scheduleFuture;
+  late final AppStorageRepository? _storage;
+  String? _savedQueue;
+  String? _selectedQueue;
+  ScheduleDay _selectedDay = ScheduleDay.today;
+  OfficialScheduleImage? _latestSchedule;
+  bool _notificationsEnabled = false;
+  Timer? _refreshTimer;
+  bool _isRefreshing = false;
+  bool _isAppVisible = true;
+  int _loadGeneration = 0;
+  int _reminderGeneration = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final hasInjectedLoader =
+        widget.loadSchedule != null || widget.loadScheduleForDay != null;
+    final useStorage = !hasInjectedLoader || widget.storage != null;
+    _storage = useStorage ? widget.storage ?? AppStorageRepository() : null;
+    _scheduleFuture = _loadSchedule(_selectedDay);
+    if (_storage != null) {
+      unawaited(_restoreSavedQueue());
+      unawaited(_restoreNotificationsEnabled());
+    }
+    _refreshTimer = Timer.periodic(_autoRefreshInterval, (_) {
+      if (_isAppVisible) _reload();
+    });
+  }
+
+  void _reload({ScheduleDay? day, bool force = false}) {
+    if (_isRefreshing && !force) return;
+    setState(() {
+      _scheduleFuture = _loadSchedule(day ?? _selectedDay);
+    });
+  }
+
+  Future<OfficialScheduleImage> _loadSchedule(ScheduleDay day) async {
+    final generation = ++_loadGeneration;
+    _isRefreshing = true;
+    try {
+      final dayLoader = widget.loadScheduleForDay;
+      if (dayLoader != null) {
+        final schedule = await dayLoader(day);
+        if (generation == _loadGeneration) {
+          _latestSchedule = schedule;
+          if (_notificationsEnabled) unawaited(_refreshReminders(schedule));
+        }
+        return schedule;
+      }
+      final loader = widget.loadSchedule;
+      final schedule = loader != null
+          ? await loader()
+          : await fetchScheduleWithCache(_storage!, day: day);
+      if (generation == _loadGeneration) {
+        _latestSchedule = schedule;
+        if (_notificationsEnabled) unawaited(_refreshReminders(schedule));
+      }
+      return schedule;
+    } finally {
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _isRefreshing = false);
+      }
+    }
+  }
+
+  Future<void> _restoreSavedQueue() async {
+    try {
+      final queue = await _storage!.readSelectedQueue();
+      if (queue == null || !mounted) return;
+      setState(() {
+        _savedQueue = queue;
+        _selectedQueue = queue;
+      });
+      if (_notificationsEnabled) unawaited(_refreshReminders());
+    } on AppStorageException catch (error) {
+      _showStorageWarning(error.message);
+    } on FileSystemException catch (error) {
+      _showStorageWarning('Не вдалося прочитати збережену чергу: $error');
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося прочитати збережену чергу: $error');
+    }
+  }
+
+  Future<void> _saveSelectedQueue(String? queue) async {
+    try {
+      await _storage?.saveSelectedQueue(queue);
+    } on AppStorageException catch (error) {
+      _showStorageWarning(error.message);
+    } on FileSystemException catch (error) {
+      _showStorageWarning('Не вдалося зберегти чергу: $error');
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося зберегти чергу: $error');
+    }
+  }
+
+  Future<void> _restoreNotificationsEnabled() async {
+    try {
+      final enabled = await _storage!.readNotificationsEnabled();
+      if (!mounted) return;
+      setState(() => _notificationsEnabled = enabled);
+      if (enabled) unawaited(_refreshReminders());
+    } on AppStorageException catch (error) {
+      _showStorageWarning(error.message);
+    } on FileSystemException catch (error) {
+      _showStorageWarning(
+        'Не вдалося прочитати налаштування сповіщень: $error',
+      );
+    } on PlatformException catch (error) {
+      _showStorageWarning(
+        'Не вдалося прочитати налаштування сповіщень: $error',
+      );
+    }
+  }
+
+  Future<void> _saveNotificationsEnabled(bool enabled) async {
+    try {
+      await _storage?.saveNotificationsEnabled(enabled);
+    } on AppStorageException catch (error) {
+      _showStorageWarning(error.message);
+    } on FileSystemException catch (error) {
+      _showStorageWarning('Не вдалося зберегти налаштування сповіщень: $error');
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося зберегти налаштування сповіщень: $error');
+    }
+  }
+
+  Future<void> _toggleNotifications() async {
+    if (_selectedQueue == null) {
+      _showStorageWarning('Спочатку виберіть свою чергу.');
+      return;
+    }
+    if (!_notificationsEnabled && _selectedDay != ScheduleDay.today) {
+      _showStorageWarning(
+        'Щоб налаштувати нагадування, виберіть графік на сьогодні.',
+      );
+      return;
+    }
+    if (_notificationsEnabled) {
+      _reminderGeneration++;
+      try {
+        await ScheduleNotificationService.instance.cancelAll();
+        if (!mounted) return;
+        setState(() => _notificationsEnabled = false);
+        await _saveNotificationsEnabled(false);
+      } on PlatformException catch (error) {
+        _showStorageWarning('Не вдалося вимкнути сповіщення: $error');
+      }
+      return;
+    }
+
+    try {
+      final permissionGranted = await ScheduleNotificationService.instance
+          .requestPermission();
+      if (!permissionGranted) {
+        _showStorageWarning(
+          'Дозвольте сповіщення для застосунку в налаштуваннях Android.',
+        );
+        return;
+      }
+      if (!mounted) return;
+      setState(() => _notificationsEnabled = true);
+      await _saveNotificationsEnabled(true);
+      await _refreshReminders();
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося налаштувати сповіщення: $error');
+    }
+  }
+
+  Future<void> _refreshReminders([OfficialScheduleImage? schedule]) async {
+    final generation = ++_reminderGeneration;
+    final currentSchedule = schedule ?? _latestSchedule;
+    final queue = _selectedQueue;
+    if (!_notificationsEnabled ||
+        queue == null ||
+        currentSchedule == null ||
+        currentSchedule.day != ScheduleDay.today) {
+      return;
+    }
+
+    try {
+      if (!await ScheduleNotificationService.instance.isPermissionGranted()) {
+        if (generation != _reminderGeneration) return;
+        await ScheduleNotificationService.instance.cancelAll();
+        if (!mounted || generation != _reminderGeneration) return;
+        setState(() => _notificationsEnabled = false);
+        await _saveNotificationsEnabled(false);
+        _showStorageWarning(
+          'Сповіщення вимкнені в налаштуваннях Android. '
+          'Увімкніть їх, щоб отримувати нагадування.',
+        );
+        return;
+      }
+      if (generation != _reminderGeneration) return;
+      await ScheduleNotificationService.instance.cancelAll();
+      final intervals = await readQueuePowerIntervals(
+        currentSchedule.imageBytes,
+        queue,
+      );
+      final reminders = planScheduleReminders(
+        queue: queue,
+        intervals: intervals,
+        scheduleDate:
+            currentSchedule.scheduleDate ?? ScheduleDay.today.dateFor(),
+        now: DateTime.now(),
+      );
+      if (generation != _reminderGeneration ||
+          !_notificationsEnabled ||
+          _selectedQueue != queue) {
+        return;
+      }
+      await ScheduleNotificationService.instance.schedule(reminders);
+    } on ScheduleSourceException catch (error) {
+      _showStorageWarning('Не вдалося оновити нагадування: ${error.message}');
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося запланувати нагадування: $error');
+    }
+  }
+
+  void _selectDay(ScheduleDay day) {
+    if (day == _selectedDay) return;
+    setState(() => _selectedDay = day);
+    _reload(day: day, force: true);
+  }
+
+  void _showStorageWarning(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _isAppVisible = state == AppLifecycleState.resumed;
+    if (_isAppVisible) _reload();
+  }
+
+  void _onQueueSelectionChanged(String? queue) {
+    _reminderGeneration++;
+    setState(() {
+      _savedQueue = queue;
+      _selectedQueue = queue;
+    });
+    if (_storage != null) unawaited(_saveSelectedQueue(queue));
+    if (queue == null && _notificationsEnabled) {
+      unawaited(_cancelReminders());
+    } else if (_notificationsEnabled) {
+      unawaited(_refreshReminders());
+    }
+  }
+
+  Future<void> _cancelReminders() async {
+    try {
+      await ScheduleNotificationService.instance.cancelAll();
+    } on PlatformException catch (error) {
+      _showStorageWarning('Не вдалося скасувати нагадування: $error');
+    }
+  }
+
+  void _showPrivacyInfo() {
+    showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Про застосунок і дані'),
+        content: const SingleChildScrollView(
+          child: Text(
+            'Це незалежний застосунок, не пов’язаний із Волиньобленерго. '
+            'Графік завантажується з офіційного джерела. Під час пошуку адреси '
+            'населений пункт і вулиця надсилаються офіційній формі; номер '
+            'будинку звіряється на пристрої. Вибрана черга та останній графік '
+            'зберігаються лише на цьому пристрої. Нагадування створюються '
+            'локально на телефоні, якщо ви їх увімкнули. Застосунок не '
+            'перевіряє графік у фоні, коли він закритий, тому нагадування '
+            'базуються на останньому завантаженому графіку. Обліковий запис '
+            'і власний сервер застосунок не використовує.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Закрити'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _openOfficialSchedule() async {
+    final opened = await launchUrl(
+      Uri.parse(officialSchedulePageUrl),
+      mode: LaunchMode.externalApplication,
+    );
+    if (!opened && mounted) {
+      _showStorageWarning('Не вдалося відкрити офіційний графік.');
+    }
+  }
+
+  @override
+  void dispose() {
+    _refreshTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Графік відключень'),
+        actions: [
+          if (!kIsWeb && Platform.isAndroid)
+            IconButton(
+              onPressed: _toggleNotifications,
+              tooltip: _notificationsEnabled
+                  ? 'Вимкнути нагадування'
+                  : 'Увімкнути нагадування',
+              icon: Icon(
+                _notificationsEnabled
+                    ? Icons.notifications_active_outlined
+                    : Icons.notifications_none_outlined,
+              ),
+            ),
+          IconButton(
+            onPressed: _openOfficialSchedule,
+            tooltip: 'Відкрити офіційний графік на сайті',
+            icon: const Icon(Icons.open_in_new),
+          ),
+          IconButton(
+            onPressed: _reload,
+            tooltip: 'Оновити графік',
+            icon: _isRefreshing
+                ? const SizedBox.square(
+                    dimension: 20,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.refresh),
+          ),
+          IconButton(
+            onPressed: _showPrivacyInfo,
+            tooltip: 'Про застосунок і дані',
+            icon: const Icon(Icons.info_outline),
+          ),
+        ],
+      ),
+      body: CustomScrollView(
+        slivers: [
+          SliverToBoxAdapter(
+            child: _ScheduleHeader(selectedQueue: _selectedQueue),
+          ),
+          SliverToBoxAdapter(
+            child: _AddressQueueSearchPanel(
+              initialSavedQueue: _savedQueue,
+              onSelectionChanged: _onQueueSelectionChanged,
+            ),
+          ),
+          const SliverToBoxAdapter(child: _ForecastNotice()),
+          SliverToBoxAdapter(
+            child: _ScheduleDayPicker(
+              selectedDay: _selectedDay,
+              onChanged: _selectDay,
+            ),
+          ),
+          SliverFillRemaining(
+            hasScrollBody: true,
+            child: FutureBuilder<OfficialScheduleImage>(
+              future: _scheduleFuture,
+              builder: (context, snapshot) {
+                final schedule = snapshot.data;
+                if (schedule == null &&
+                    snapshot.connectionState != ConnectionState.done) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (schedule == null && snapshot.hasError) {
+                  final error = snapshot.error;
+                  return _LoadError(
+                    message: error is ScheduleSourceException
+                        ? error.message
+                        : 'Не вдалося завантажити графік. Перевірте інтернет '
+                              'та спробуйте ще раз.',
+                    onRetry: _reload,
+                  );
+                }
+                if (schedule == null) {
+                  return _LoadError(
+                    message: 'Офіційний сервіс не повернув графік.',
+                    onRetry: _reload,
+                  );
+                }
+                return _ScheduleImageView(
+                  schedule: schedule,
+                  selectedQueue: _selectedQueue,
+                  refreshError: snapshot.error,
+                  notificationsEnabled: _notificationsEnabled,
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ScheduleDayPicker extends StatelessWidget {
+  const _ScheduleDayPicker({
+    required this.selectedDay,
+    required this.onChanged,
+  });
+
+  final ScheduleDay selectedDay;
+  final ValueChanged<ScheduleDay> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      child: SegmentedButton<ScheduleDay>(
+        segments: const [
+          ButtonSegment(
+            value: ScheduleDay.today,
+            label: Text('Сьогодні'),
+            icon: Icon(Icons.today_outlined),
+          ),
+          ButtonSegment(
+            value: ScheduleDay.tomorrow,
+            label: Text('Завтра'),
+            icon: Icon(Icons.event_outlined),
+          ),
+        ],
+        selected: {selectedDay},
+        onSelectionChanged: (selection) => onChanged(selection.first),
+      ),
+    );
+  }
+}
+
+class _ScheduleHeader extends StatelessWidget {
+  const _ScheduleHeader({required this.selectedQueue});
+
+  final String? selectedQueue;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+      child: Row(
+        children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(
+              color: Theme.of(context).colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Icon(
+              Icons.bolt,
+              color: Theme.of(context).colorScheme.primary,
+              size: 32,
+            ),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Волинська область',
+                  style: Theme.of(context).textTheme.titleLarge
+                      ?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  selectedQueue == null
+                      ? 'Офіційний графік усіх черг'
+                      : 'Черга ГПВ $selectedQueue',
+                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddressQueueSearchPanel extends StatefulWidget {
+  const _AddressQueueSearchPanel({
+    required this.initialSavedQueue,
+    required this.onSelectionChanged,
+  });
+
+  final String? initialSavedQueue;
+  final ValueChanged<String?> onSelectionChanged;
+
+  @override
+  State<_AddressQueueSearchPanel> createState() =>
+      _AddressQueueSearchPanelState();
+}
+
+class _AddressQueueSearchPanelState extends State<_AddressQueueSearchPanel> {
+  final _localityController = TextEditingController();
+  final _streetController = TextEditingController();
+  final _houseController = TextEditingController();
+  QueueAddressRecord? _selectedRecord;
+  List<QueueAddressRecord> _candidates = [];
+  String? _message;
+  bool _isEditing = true;
+  bool _isSearchExpanded = false;
+  bool _isSearching = false;
+  bool _isSelectingQueueManually = false;
+  String? _manualQueue;
+
+  @override
+  void initState() {
+    super.initState();
+    _manualQueue = widget.initialSavedQueue;
+    _isSelectingQueueManually = _manualQueue != null;
+  }
+
+  @override
+  void didUpdateWidget(covariant _AddressQueueSearchPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSavedQueue != widget.initialSavedQueue) {
+      _manualQueue = widget.initialSavedQueue;
+      if (widget.initialSavedQueue != null) {
+        _isSelectingQueueManually = true;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _localityController.dispose();
+    _streetController.dispose();
+    _houseController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _search() async {
+    final locality = _localityController.text.trim();
+    final street = _streetController.text.trim();
+    final house = _houseController.text.trim();
+    if (locality.isEmpty || street.isEmpty || house.isEmpty) {
+      setState(() {
+        _message = 'Заповніть населений пункт, вулицю та номер будинку.';
+        _candidates = [];
+      });
+      return;
+    }
+
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _isSearching = true;
+      _selectedRecord = null;
+      _message = null;
+      _candidates = [];
+    });
+    widget.onSelectionChanged(null);
+
+    try {
+      final records = await searchOfficialQueue(
+        locality: locality,
+        street: street,
+      );
+      if (!mounted) return;
+
+      final exactMatches = records
+          .where((record) => record.matchesHouse(house))
+          .toList();
+      if (exactMatches.isEmpty) {
+        setState(() {
+          _isSearching = false;
+          _message = records.isEmpty
+              ? 'Сайт не знайшов цю адресу. Перевірте назви без скорочень.'
+              : 'Будинок не збігся зі списком сайту. Перевірте формат номера '
+                    '(наприклад, 12-А).';
+        });
+        return;
+      }
+
+      final queues = exactMatches.map((record) => record.gpvQueue).toSet();
+      if (queues.length == 1) {
+        _selectRecord(exactMatches.first);
+      } else {
+        setState(() {
+          _isSearching = false;
+          _message = 'Знайдено кілька варіантів. Виберіть адресу зі списку:';
+          _candidates = exactMatches;
+        });
+      }
+    } on QueueLookupException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSearching = false;
+        _message = error.message;
+      });
+    }
+  }
+
+  void _selectRecord(QueueAddressRecord record) {
+    setState(() {
+      _selectedRecord = record;
+      _isEditing = false;
+      _isSearchExpanded = false;
+      _isSelectingQueueManually = false;
+      _isSearching = false;
+      _message = null;
+      _candidates = [];
+    });
+    widget.onSelectionChanged(record.gpvQueue);
+  }
+
+  void _editAddress() {
+    setState(() {
+      _isEditing = true;
+      _isSearchExpanded = true;
+      _isSelectingQueueManually = false;
+      _selectedRecord = null;
+    });
+    widget.onSelectionChanged(null);
+  }
+
+  void _chooseQueueManually() {
+    setState(() {
+      _isSelectingQueueManually = true;
+      _isEditing = true;
+      _selectedRecord = null;
+      _message = null;
+      _candidates = [];
+    });
+    widget.onSelectionChanged(_manualQueue);
+  }
+
+  void _chooseAddressSearch() {
+    setState(() {
+      _isSelectingQueueManually = false;
+      _isSearchExpanded = false;
+      _manualQueue = null;
+    });
+    widget.onSelectionChanged(null);
+  }
+
+  void _selectManualQueue(String? queue) {
+    setState(() => _manualQueue = queue);
+    widget.onSelectionChanged(queue);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: _selectedRecord != null && !_isEditing
+              ? _buildSelectedAddress(context, _selectedRecord!)
+              : _isSelectingQueueManually
+              ? _buildManualQueuePicker(context)
+              : _isSearchExpanded
+              ? _buildAddressForm(context)
+              : _buildSearchChooser(context),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSearchChooser(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text('Знайти чергу', style: Theme.of(context).textTheme.titleSmall),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            FilledButton.icon(
+              onPressed: () => setState(() => _isSearchExpanded = true),
+              icon: const Icon(Icons.search),
+              label: const Text('За адресою'),
+            ),
+            OutlinedButton.icon(
+              onPressed: _chooseQueueManually,
+              icon: const Icon(Icons.tune),
+              label: const Text('Обрати чергу вручну'),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSelectedAddress(
+    BuildContext context,
+    QueueAddressRecord record,
+  ) {
+    return Row(
+      children: [
+        Icon(Icons.home_outlined, color: Theme.of(context).colorScheme.primary),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${_localityController.text}, ${_streetController.text}, '
+                '${_houseController.text}',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall,
+              ),
+              const SizedBox(height: 4),
+              Text(
+                'ГПВ ${record.gpvQueue}  ·  ГАВ ${record.gavQueue}',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+        ),
+        IconButton(
+          onPressed: _editAddress,
+          tooltip: 'Змінити адресу',
+          icon: const Icon(Icons.edit_outlined),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAddressForm(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Знайти чергу за адресою',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 10),
+        TextField(
+          controller: _localityController,
+          textInputAction: TextInputAction.next,
+          decoration: const InputDecoration(
+            labelText: 'Населений пункт',
+            hintText: 'Наприклад, Луцьк',
+            isDense: true,
+            prefixIcon: Icon(Icons.location_city),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _streetController,
+                textInputAction: TextInputAction.next,
+                decoration: const InputDecoration(
+                  labelText: 'Вулиця',
+                  isDense: true,
+                  prefixIcon: Icon(Icons.signpost_outlined),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 104,
+              child: TextField(
+                controller: _houseController,
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _search(),
+                decoration: const InputDecoration(
+                  labelText: 'Будинок',
+                  isDense: true,
+                  prefixIcon: Icon(Icons.home_outlined),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Вулицю введіть без скорочень. На сайт надсилаються лише населений '
+          'пункт і вулиця; номер будинку звіряється тут.',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        if (_message != null) ...[
+          const SizedBox(height: 8),
+          Text(
+            _message!,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: _candidates.isEmpty
+                  ? Theme.of(context).colorScheme.error
+                  : Theme.of(context).colorScheme.onSurface,
+            ),
+          ),
+        ],
+        for (final candidate in _candidates)
+          ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            title: Text('ГПВ ${candidate.gpvQueue}'),
+            subtitle: Text(
+              '${candidate.locality}, ${candidate.street}: ${candidate.houses}',
+            ),
+            onTap: () => _selectRecord(candidate),
+          ),
+        const SizedBox(height: 8),
+        FilledButton.icon(
+          onPressed: _isSearching ? null : _search,
+          icon: _isSearching
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                )
+              : const Icon(Icons.search),
+          label: Text(_isSearching ? 'Шукаю адресу…' : 'Знайти чергу'),
+        ),
+        Align(
+          alignment: Alignment.center,
+          child: TextButton.icon(
+            onPressed: _chooseQueueManually,
+            icon: const Icon(Icons.tune),
+            label: const Text('Обрати чергу вручну'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildManualQueuePicker(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          'Обрати свою чергу ГПВ',
+          style: Theme.of(context).textTheme.titleSmall,
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          key: ValueKey(_manualQueue),
+          initialValue: _manualQueue,
+          decoration: const InputDecoration(
+            labelText: 'Черга та підчерга',
+            prefixIcon: Icon(Icons.electric_bolt_outlined),
+            isDense: true,
+          ),
+          items: [
+            for (var queue = 1; queue <= 6; queue++)
+              for (var subsection = 1; subsection <= 2; subsection++)
+                DropdownMenuItem(
+                  value: '$queue.$subsection',
+                  child: Text('$queue.$subsection'),
+                ),
+          ],
+          onChanged: _selectManualQueue,
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'Після вибору з’являться інтервали за офіційним графіком.',
+          style: Theme.of(context).textTheme.bodySmall
+              ?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+        ),
+        Align(
+          alignment: Alignment.center,
+          child: TextButton.icon(
+            onPressed: _chooseAddressSearch,
+            icon: const Icon(Icons.search),
+            label: const Text('Знайти чергу за адресою'),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ScheduleImageView extends StatefulWidget {
+  const _ScheduleImageView({
+    required this.schedule,
+    required this.selectedQueue,
+    required this.refreshError,
+    required this.notificationsEnabled,
+  });
+
+  final OfficialScheduleImage schedule;
+  final String? selectedQueue;
+  final Object? refreshError;
+  final bool notificationsEnabled;
+
+  @override
+  State<_ScheduleImageView> createState() => _ScheduleImageViewState();
+}
+
+class _ScheduleImageViewState extends State<_ScheduleImageView> {
+  Future<List<QueuePowerInterval>>? _intervalsFuture;
+  bool _showOfficialImage = false;
+  DateTime _currentTime = DateTime.now();
+  Timer? _clockTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _updateIntervalsFuture();
+    _clockTimer = Timer.periodic(const Duration(minutes: 1), (_) {
+      if (mounted) setState(() => _currentTime = DateTime.now());
+    });
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ScheduleImageView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.schedule != widget.schedule ||
+        oldWidget.selectedQueue != widget.selectedQueue) {
+      _updateIntervalsFuture();
+    }
+    if (oldWidget.selectedQueue != widget.selectedQueue) {
+      _showOfficialImage = false;
+    }
+  }
+
+  void _updateIntervalsFuture() {
+    _intervalsFuture = widget.selectedQueue == null
+        ? null
+        : readQueuePowerIntervals(
+            widget.schedule.imageBytes,
+            widget.selectedQueue!,
+          );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final canHighlightQueue =
+        widget.selectedQueue != null &&
+        supportsQueueScheduleImage(widget.schedule.imageBytes);
+    final checkedAt = widget.schedule.fetchedAt ?? widget.schedule.cachedAt;
+    final isStale =
+        checkedAt == null ||
+        _currentTime.difference(checkedAt) > const Duration(minutes: 10);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.schedule.updatedAt != null || checkedAt != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (widget.schedule.updatedAt != null)
+                  Text(
+                    'Джерело опублікувало графік: '
+                    '${_formatUpdatedAt(widget.schedule.updatedAt!)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                if (checkedAt != null)
+                  Text(
+                    '${widget.schedule.isFromCache ? 'Кешовано' : 'Перевірено'}: '
+                    '${_formatUpdatedAt(checkedAt)}'
+                    '${isStale ? ' · дані можуть бути застарілими' : ''}',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: isStale
+                          ? Theme.of(context).colorScheme.error
+                          : Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                if (widget.schedule.isFromCache)
+                  Text(
+                    'Показано останній локальний графік; перевірте зміни '
+                    'на офіційному сайті.',
+                    style: Theme.of(context).textTheme.bodySmall
+                        ?.copyWith(color: Theme.of(context).colorScheme.error),
+                  ),
+                if (widget.notificationsEnabled)
+                  Text(
+                    'Нагадування працюють за останнім отриманим графіком. '
+                    'Android може затримати їх.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                if (!widget.schedule.isFromCache)
+                  Text(
+                    'Автооновлення кожні 5 хв, поки застосунок відкритий.',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        if (widget.refreshError != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
+            child: Text(
+              'Не вдалося оновити графік. Показано останню завантажену версію.',
+              style: Theme.of(context).textTheme.bodySmall
+                  ?.copyWith(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        if (widget.selectedQueue != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 16, 8),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'ГПВ ${widget.selectedQueue} · графік на '
+                    '${widget.schedule.day == ScheduleDay.today ? 'сьогодні' : 'завтра'}',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _showOfficialImage = !_showOfficialImage),
+                  icon: Icon(
+                    _showOfficialImage
+                        ? Icons.view_agenda_outlined
+                        : Icons.image_outlined,
+                  ),
+                  label: Text(_showOfficialImage ? 'Таблиця' : 'Повний графік'),
+                ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: widget.selectedQueue == null || _showOfficialImage
+              ? _buildOfficialGraph(canHighlightQueue)
+              : _buildQueueIntervals(),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildQueueIntervals() {
+    return FutureBuilder<List<QueuePowerInterval>>(
+      future: _intervalsFuture,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        if (snapshot.hasError || snapshot.data == null) {
+          final error = snapshot.error;
+          final message = error is ScheduleSourceException
+              ? error.message
+              : 'Не вдалося прочитати інтервали з офіційного графіка.';
+          return ListView(
+            padding: const EdgeInsets.all(24),
+            children: [
+              Text(message, textAlign: TextAlign.center),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () => setState(() => _showOfficialImage = true),
+                icon: const Icon(Icons.image_outlined),
+                label: const Text('Показати офіційний графік'),
+              ),
+            ],
+          );
+        }
+
+        final intervals = snapshot.data!;
+        final scheduleDate =
+            widget.schedule.scheduleDate ?? widget.schedule.day.dateFor();
+        final weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Нд'];
+        final currentMinute = _currentTime.hour * 60 + _currentTime.minute;
+        QueuePowerInterval? currentInterval;
+        if (widget.schedule.day == ScheduleDay.today) {
+          for (final interval in intervals) {
+            if (currentMinute >= interval.startMinute &&
+                currentMinute < interval.endMinute) {
+              currentInterval = interval;
+              break;
+            }
+          }
+        }
+        return ListView(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+          children: [
+            Row(
+              children: [
+                Chip(
+                  label: Text(weekdays[scheduleDate.weekday - 1]),
+                  backgroundColor: Theme.of(context).colorScheme.primary,
+                  labelStyle: TextStyle(
+                    color: Theme.of(context).colorScheme.onPrimary,
+                  ),
+                  side: BorderSide.none,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${widget.schedule.day == ScheduleDay.today ? 'Сьогодні' : 'Завтра'}, '
+                    '${scheduleDate.day.toString().padLeft(2, '0')}.'
+                    '${scheduleDate.month.toString().padLeft(2, '0')}',
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                ),
+              ],
+            ),
+            if (currentInterval != null) ...[
+              const SizedBox(height: 4),
+              _CurrentScheduleStatus(
+                interval: currentInterval,
+                minutesUntilChange: currentInterval.endMinute - currentMinute,
+              ),
+            ],
+            const SizedBox(height: 8),
+            for (final interval in intervals)
+              _QueueIntervalTile(interval: interval),
+            const SizedBox(height: 8),
+            Text(
+              'Інтервали зчитані з офіційного графіка. Дані можуть змінюватися.',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildOfficialGraph(bool canHighlightQueue) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return InteractiveViewer(
+            minScale: 1,
+            maxScale: 4,
+            constrained: false,
+            child: SizedBox(
+              width: constraints.maxWidth,
+              child: Stack(
+                children: [
+                  Image.memory(
+                    widget.schedule.imageBytes,
+                    width: constraints.maxWidth,
+                    fit: BoxFit.fitWidth,
+                    errorBuilder: (context, error, stackTrace) => const Center(
+                      child: Text(
+                        'Не вдалося відобразити офіційний графік.',
+                        style: TextStyle(color: Colors.black87),
+                      ),
+                    ),
+                  ),
+                  if (canHighlightQueue)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          painter: _QueueRowHighlightPainter(
+                            widget.selectedQueue!,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _QueueIntervalTile extends StatelessWidget {
+  const _QueueIntervalTile({required this.interval});
+
+  final QueuePowerInterval interval;
+
+  @override
+  Widget build(BuildContext context) {
+    final isOutage = interval.availability == PowerAvailability.outage;
+    final colorScheme = Theme.of(context).colorScheme;
+    final accent = isOutage
+        ? colorScheme.onSurfaceVariant
+        : colorScheme.primary;
+    final availability = isOutage
+        ? 'можливе відключення'
+        : 'електропостачання є';
+    return Semantics(
+      container: true,
+      label:
+          '${_formatMinute(interval.startMinute)}–'
+          '${_formatMinute(interval.endMinute)}, $availability, '
+          '${_formatDuration(interval.durationMinutes)}',
+      child: ExcludeSemantics(
+        child: Card(
+          color: isOutage
+              ? colorScheme.surfaceContainerHighest
+              : colorScheme.surfaceContainerLow,
+          margin: const EdgeInsets.symmetric(vertical: 4),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            child: Row(
+              children: [
+                Icon(
+                  isOutage ? Icons.power_off : Icons.electric_bolt,
+                  color: accent,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${_formatMinute(interval.startMinute)} – '
+                        '${_formatMinute(interval.endMinute)}',
+                        style: Theme.of(context).textTheme.titleMedium
+                            ?.copyWith(
+                              color: accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        isOutage
+                            ? 'Можливе відключення'
+                            : 'Електропостачання є',
+                        style: Theme.of(context).textTheme.bodySmall
+                            ?.copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  _formatDuration(interval.durationMinutes),
+                  textAlign: TextAlign.end,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CurrentScheduleStatus extends StatelessWidget {
+  const _CurrentScheduleStatus({
+    required this.interval,
+    required this.minutesUntilChange,
+  });
+
+  final QueuePowerInterval interval;
+  final int minutesUntilChange;
+
+  @override
+  Widget build(BuildContext context) {
+    final isOutage = interval.availability == PowerAvailability.outage;
+    final colorScheme = Theme.of(context).colorScheme;
+    final status = isOutage
+        ? 'Можливе відключення зараз'
+        : 'Електропостачання є';
+    return Semantics(
+      container: true,
+      label:
+          '$status. Наступна зміна о ${_formatMinute(interval.endMinute)}, '
+          'через ${_formatDuration(minutesUntilChange)}.',
+      child: ExcludeSemantics(
+        child: Card(
+          color: isOutage
+              ? colorScheme.errorContainer
+              : colorScheme.tertiaryContainer,
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Row(
+              children: [
+                Icon(
+                  isOutage ? Icons.power_off : Icons.electric_bolt,
+                  color: isOutage
+                      ? colorScheme.onErrorContainer
+                      : colorScheme.onTertiaryContainer,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        status,
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Наступна зміна о '
+                        '${_formatMinute(interval.endMinute)} '
+                        '(через ${_formatDuration(minutesUntilChange)})',
+                        style: Theme.of(context).textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _formatMinute(int minute) {
+  final normalizedMinute = minute % (24 * 60);
+  final hour = normalizedMinute ~/ 60;
+  final minutes = normalizedMinute % 60;
+  return '${hour.toString().padLeft(2, '0')}:'
+      '${minutes.toString().padLeft(2, '0')}';
+}
+
+String _formatDuration(int minutes) {
+  final hours = minutes ~/ 60;
+  final remainingMinutes = minutes % 60;
+  if (hours == 0) return '$remainingMinutes хв';
+  if (remainingMinutes == 0) return '$hours год';
+  return '$hours год $remainingMinutes хв';
+}
+
+class _QueueRowHighlightPainter extends CustomPainter {
+  _QueueRowHighlightPainter(this.queue);
+
+  final String queue;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final parts = queue.split('.');
+    if (parts.length != 2) return;
+    final group = int.tryParse(parts[0]);
+    final subsection = int.tryParse(parts[1]);
+    if (group == null ||
+        subsection == null ||
+        group < 1 ||
+        group > 6 ||
+        subsection < 1 ||
+        subsection > 2) {
+      return;
+    }
+
+    final row = (group - 1) * 2 + subsection - 1;
+    final scaleX = size.width / officialScheduleImageWidth;
+    final scaleY = size.height / officialScheduleImageHeight;
+    final fill = Paint()..color = const Color(0x55FF9E32);
+    final border = Paint()
+      ..color = const Color(0xFFFF9E32)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 3;
+
+    for (final sectionTop in [
+      officialScheduleFirstSectionTop,
+      officialScheduleSecondSectionTop,
+    ]) {
+      final rect = Rect.fromLTWH(
+        officialScheduleLeftInset * scaleX,
+        (sectionTop + row * officialScheduleRowHeight) * scaleY,
+        (officialScheduleImageWidth - officialScheduleLeftInset * 2) * scaleX,
+        officialScheduleRowFillHeight * scaleY,
+      );
+      canvas.drawRect(rect, fill);
+      canvas.drawRect(rect, border);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_QueueRowHighlightPainter oldDelegate) =>
+      oldDelegate.queue != queue;
+}
+
+class _ForecastNotice extends StatelessWidget {
+  const _ForecastNotice();
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      container: true,
+      label:
+          'Увага. Графік прогнозний і може змінюватися протягом доби. '
+          'Перевіряйте актуальну інформацію на офіційному сайті.',
+      child: ExcludeSemantics(
+        child: Container(
+          width: double.infinity,
+          margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Theme.of(context).colorScheme.tertiaryContainer,
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                Icons.info_outline,
+                color: Theme.of(context).colorScheme.onTertiaryContainer,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  'Графік прогнозний і може змінюватися протягом доби. '
+                  'Перевіряйте актуальну інформацію на офіційному сайті.',
+                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(context).colorScheme.onTertiaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+String _formatUpdatedAt(DateTime dateTime) {
+  final localDate = dateTime.toLocal();
+  String twoDigits(int value) => value.toString().padLeft(2, '0');
+  return '${twoDigits(localDate.day)}.${twoDigits(localDate.month)}.'
+      '${localDate.year} ${twoDigits(localDate.hour)}:${twoDigits(localDate.minute)}';
+}
+
+class _LoadError extends StatelessWidget {
+  const _LoadError({required this.message, required this.onRetry});
+
+  final String message;
+  final VoidCallback onRetry;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 48,
+              color: Theme.of(context).colorScheme.error,
+            ),
+            const SizedBox(height: 16),
+            Text(message, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Спробувати ще раз'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
