@@ -22,7 +22,7 @@ const String scheduleWidgetUrl =
 const String officialSchedulePageUrl =
     'https://energy.volyn.ua/spozhyvacham/perervy-u-elektropostachanni/'
     'hrafik-vidkliuchen/';
-const Duration _autoRefreshInterval = Duration(minutes: 5);
+const Duration _autoRefreshInterval = Duration(minutes: 1);
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -396,10 +396,16 @@ class _SchedulePageState extends State<SchedulePage>
 
   void _acceptSchedule(OfficialScheduleImage schedule) {
     final didChange = didOfficialScheduleChange(_lastFreshSchedule, schedule);
+    final shouldRefreshReminders =
+        _latestSchedule == null ||
+        _latestSchedule!.day != schedule.day ||
+        didChange;
     if (!schedule.isFromCache) _lastFreshSchedule = schedule;
     _latestSchedule = schedule;
-    if (_notificationsEnabled) {
-      unawaited(_refreshReminders(schedule: schedule));
+    if (_notificationsEnabled && shouldRefreshReminders) {
+      unawaited(
+        _refreshReminders(schedule: schedule, notifyScheduleChange: didChange),
+      );
     }
     unawaited(_updateHomeWidget(schedule: schedule));
     if (didChange) {
@@ -750,16 +756,15 @@ class _SchedulePageState extends State<SchedulePage>
   Future<void> _refreshReminders({
     OfficialScheduleImage? schedule,
     String? languageCode,
+    bool notifyScheduleChange = false,
   }) async {
     final generation = ++_reminderGeneration;
     final currentSchedule = schedule ?? _latestSchedule;
     final queue = _selectedQueue;
-    if (!_notificationsEnabled ||
-        queue == null ||
-        currentSchedule == null ||
-        currentSchedule.day != ScheduleDay.today) {
-      return;
-    }
+    if (!_notificationsEnabled || currentSchedule == null) return;
+    final canScheduleIntervalReminders =
+        queue != null && currentSchedule.day == ScheduleDay.today;
+    if (!canScheduleIntervalReminders && !notifyScheduleChange) return;
 
     try {
       if (!await ScheduleNotificationService.instance.isPermissionGranted()) {
@@ -775,31 +780,45 @@ class _SchedulePageState extends State<SchedulePage>
         return;
       }
       if (generation != _reminderGeneration) return;
-      await ScheduleNotificationService.instance.cancelAll();
-      final intervals = await readQueuePowerIntervals(
-        currentSchedule.imageBytes,
-        queue,
-      );
-      final reminders = planScheduleReminders(
-        queue: queue,
-        intervals: intervals,
-        scheduleDate:
-            currentSchedule.scheduleDate ?? ScheduleDay.today.dateFor(),
-        now: DateTime.now(),
-        leadTime: Duration(minutes: _reminderSettings.leadTimeMinutes),
-        notifyBeforeOutages: _reminderSettings.notifyBeforeOutages,
-        notifyBeforeRestoration: _reminderSettings.notifyBeforeRestoration,
-        languageCode: languageCode ?? _localLanguageCode,
-      );
+      if (canScheduleIntervalReminders) {
+        await ScheduleNotificationService.instance.cancelAll();
+      }
+      final reminders = canScheduleIntervalReminders
+          ? planScheduleReminders(
+              queue: queue,
+              intervals: await readQueuePowerIntervals(
+                currentSchedule.imageBytes,
+                queue,
+              ),
+              scheduleDate:
+                  currentSchedule.scheduleDate ?? ScheduleDay.today.dateFor(),
+              now: DateTime.now(),
+              leadTime: Duration(minutes: _reminderSettings.leadTimeMinutes),
+              notifyBeforeOutages: _reminderSettings.notifyBeforeOutages,
+              notifyBeforeRestoration:
+                  _reminderSettings.notifyBeforeRestoration,
+              languageCode: languageCode ?? _localLanguageCode,
+            )
+          : const <ScheduleReminder>[];
       if (generation != _reminderGeneration ||
           !_notificationsEnabled ||
           _selectedQueue != queue) {
         return;
       }
-      await ScheduleNotificationService.instance.schedule(
-        reminders,
-        languageCode: languageCode ?? _localLanguageCode,
-      );
+      if (canScheduleIntervalReminders) {
+        await ScheduleNotificationService.instance.schedule(
+          reminders,
+          languageCode: languageCode ?? _localLanguageCode,
+        );
+      }
+      if (notifyScheduleChange &&
+          _reminderSettings.notifyOnScheduleChange &&
+          generation == _reminderGeneration) {
+        await ScheduleNotificationService.instance.showScheduleChanged(
+          queue: queue,
+          languageCode: languageCode ?? _localLanguageCode,
+        );
+      }
     } on ScheduleSourceException catch (error) {
       _showStorageWarning('Не вдалося оновити нагадування: ${error.message}');
     } on PlatformException catch (error) {
@@ -978,30 +997,38 @@ class _SchedulePageState extends State<SchedulePage>
             onChanged: _selectDay,
           ),
         ),
-        SliverFillRemaining(
-          hasScrollBody: true,
+        SliverToBoxAdapter(
           child: FutureBuilder<OfficialScheduleImage>(
             future: _scheduleFuture,
             builder: (context, snapshot) {
               final schedule = snapshot.data;
               if (schedule == null &&
                   snapshot.connectionState != ConnectionState.done) {
-                return const Center(child: CircularProgressIndicator());
+                return const SizedBox(
+                  height: 280,
+                  child: Center(child: CircularProgressIndicator()),
+                );
               }
               if (schedule == null && snapshot.hasError) {
                 final error = snapshot.error;
-                return _LoadError(
-                  message: error is ScheduleSourceException
-                      ? error.message
-                      : 'Не вдалося завантажити графік. Перевірте інтернет '
-                            'та спробуйте ще раз.',
-                  onRetry: _reload,
+                return SizedBox(
+                  height: 280,
+                  child: _LoadError(
+                    message: error is ScheduleSourceException
+                        ? error.message
+                        : 'Не вдалося завантажити графік. Перевірте інтернет '
+                              'та спробуйте ще раз.',
+                    onRetry: _reload,
+                  ),
                 );
               }
               if (schedule == null) {
-                return _LoadError(
-                  message: 'Офіційний сервіс не повернув графік.',
-                  onRetry: _reload,
+                return SizedBox(
+                  height: 280,
+                  child: _LoadError(
+                    message: 'Офіційний сервіс не повернув графік.',
+                    onRetry: _reload,
+                  ),
                 );
               }
               return _ScheduleImageView(
@@ -1189,6 +1216,8 @@ class _SchedulePageState extends State<SchedulePage>
                                 _reminderSettings.notifyBeforeOutages,
                             notifyBeforeRestoration:
                                 _reminderSettings.notifyBeforeRestoration,
+                            notifyOnScheduleChange:
+                                _reminderSettings.notifyOnScheduleChange,
                           ),
                         ),
                       );
@@ -1205,6 +1234,8 @@ class _SchedulePageState extends State<SchedulePage>
                         notifyBeforeOutages: enabled,
                         notifyBeforeRestoration:
                             _reminderSettings.notifyBeforeRestoration,
+                        notifyOnScheduleChange:
+                            _reminderSettings.notifyOnScheduleChange,
                       ),
                     ),
                   ),
@@ -1219,6 +1250,27 @@ class _SchedulePageState extends State<SchedulePage>
                         notifyBeforeOutages:
                             _reminderSettings.notifyBeforeOutages,
                         notifyBeforeRestoration: enabled,
+                        notifyOnScheduleChange:
+                            _reminderSettings.notifyOnScheduleChange,
+                      ),
+                    ),
+                  ),
+                ),
+                SwitchListTile(
+                  title: const LocalizedText('Сповіщати про зміну графіка'),
+                  subtitle: const LocalizedText(
+                    'Одразу після перевірки оновленого офіційного графіка.',
+                  ),
+                  value: _reminderSettings.notifyOnScheduleChange,
+                  onChanged: (enabled) => unawaited(
+                    _updateReminderSettings(
+                      ReminderSettings(
+                        leadTimeMinutes: _reminderSettings.leadTimeMinutes,
+                        notifyBeforeOutages:
+                            _reminderSettings.notifyBeforeOutages,
+                        notifyBeforeRestoration:
+                            _reminderSettings.notifyBeforeRestoration,
+                        notifyOnScheduleChange: enabled,
                       ),
                     ),
                   ),
@@ -2327,7 +2379,7 @@ class _ScheduleImageViewState extends State<_ScheduleImageView> {
                   ),
                 if (!widget.schedule.isFromCache)
                   LocalizedText(
-                    'Автооновлення кожні 5 хв, поки застосунок відкритий.',
+                    'Автооновлення кожну хвилину, поки застосунок відкритий.',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -2371,11 +2423,10 @@ class _ScheduleImageViewState extends State<_ScheduleImageView> {
               ],
             ),
           ),
-        Expanded(
-          child: widget.selectedQueue == null || _showOfficialImage
-              ? _buildOfficialGraph(canHighlightQueue)
-              : _buildQueueIntervals(),
-        ),
+        if (widget.selectedQueue == null || _showOfficialImage)
+          _buildOfficialGraph(canHighlightQueue)
+        else
+          _buildQueueIntervals(),
       ],
     );
   }
@@ -2392,17 +2443,19 @@ class _ScheduleImageViewState extends State<_ScheduleImageView> {
           final message = error is ScheduleSourceException
               ? error.message
               : 'Не вдалося прочитати інтервали з офіційного графіка.';
-          return ListView(
+          return Padding(
             padding: const EdgeInsets.all(24),
-            children: [
-              LocalizedText(message, textAlign: TextAlign.center),
-              const SizedBox(height: 12),
-              OutlinedButton.icon(
-                onPressed: () => setState(() => _showOfficialImage = true),
-                icon: const Icon(Icons.image_outlined),
-                label: const LocalizedText('Показати офіційний графік'),
-              ),
-            ],
+            child: Column(
+              children: [
+                LocalizedText(message, textAlign: TextAlign.center),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () => setState(() => _showOfficialImage = true),
+                  icon: const Icon(Icons.image_outlined),
+                  label: const LocalizedText('Показати офіційний графік'),
+                ),
+              ],
+            ),
           );
         }
 
@@ -2421,48 +2474,63 @@ class _ScheduleImageViewState extends State<_ScheduleImageView> {
             }
           }
         }
-        return ListView(
+        final visibleIntervals = widget.schedule.day == ScheduleDay.today
+            ? remainingQueuePowerIntervals(intervals, currentMinute)
+            : intervals;
+        return Padding(
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          children: [
-            Row(
-              children: [
-                Chip(
-                  label: LocalizedText(weekdays[scheduleDate.weekday - 1]),
-                  backgroundColor: Theme.of(context).colorScheme.primary,
-                  labelStyle: TextStyle(
-                    color: Theme.of(context).colorScheme.onPrimary,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Chip(
+                    label: LocalizedText(weekdays[scheduleDate.weekday - 1]),
+                    backgroundColor: Theme.of(context).colorScheme.primary,
+                    labelStyle: TextStyle(
+                      color: Theme.of(context).colorScheme.onPrimary,
+                    ),
+                    side: BorderSide.none,
                   ),
-                  side: BorderSide.none,
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: LocalizedText(
-                    '${widget.schedule.day == ScheduleDay.today ? 'Сьогодні' : 'Завтра'}, '
-                    '${scheduleDate.day.toString().padLeft(2, '0')}.'
-                    '${scheduleDate.month.toString().padLeft(2, '0')}',
-                    style: Theme.of(context).textTheme.titleSmall,
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: LocalizedText(
+                      '${widget.schedule.day == ScheduleDay.today ? 'Сьогодні' : 'Завтра'}, '
+                      '${scheduleDate.day.toString().padLeft(2, '0')}.'
+                      '${scheduleDate.month.toString().padLeft(2, '0')}',
+                      style: Theme.of(context).textTheme.titleSmall,
+                    ),
                   ),
+                ],
+              ),
+              if (currentInterval != null) ...[
+                const SizedBox(height: 4),
+                _CurrentScheduleStatus(
+                  interval: currentInterval,
+                  minutesUntilChange: currentInterval.endMinute - currentMinute,
                 ),
               ],
-            ),
-            if (currentInterval != null) ...[
-              const SizedBox(height: 4),
-              _CurrentScheduleStatus(
-                interval: currentInterval,
-                minutesUntilChange: currentInterval.endMinute - currentMinute,
+              const SizedBox(height: 8),
+              if (visibleIntervals.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 20),
+                  child: LocalizedText(
+                    'На сьогодні інтервалів більше немає.',
+                    textAlign: TextAlign.center,
+                  ),
+                )
+              else
+                for (final interval in visibleIntervals)
+                  _QueueIntervalTile(interval: interval),
+              const SizedBox(height: 8),
+              LocalizedText(
+                'Інтервали зчитані з офіційного графіка. Дані можуть змінюватися.',
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
               ),
             ],
-            const SizedBox(height: 8),
-            for (final interval in intervals)
-              _QueueIntervalTile(interval: interval),
-            const SizedBox(height: 8),
-            LocalizedText(
-              'Інтервали зчитані з офіційного графіка. Дані можуть змінюватися.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ],
+          ),
         );
       },
     );
@@ -2477,41 +2545,29 @@ class _ScheduleImageViewState extends State<_ScheduleImageView> {
         borderRadius: BorderRadius.circular(20),
       ),
       child: LayoutBuilder(
-        builder: (context, constraints) {
-          return InteractiveViewer(
-            minScale: 1,
-            maxScale: 4,
-            constrained: false,
-            child: SizedBox(
+        builder: (context, constraints) => Stack(
+          children: [
+            Image.memory(
+              widget.schedule.imageBytes,
               width: constraints.maxWidth,
-              child: Stack(
-                children: [
-                  Image.memory(
-                    widget.schedule.imageBytes,
-                    width: constraints.maxWidth,
-                    fit: BoxFit.fitWidth,
-                    errorBuilder: (context, error, stackTrace) => const Center(
-                      child: LocalizedText(
-                        'Не вдалося відобразити офіційний графік.',
-                        style: TextStyle(color: Colors.black87),
-                      ),
-                    ),
-                  ),
-                  if (canHighlightQueue)
-                    Positioned.fill(
-                      child: IgnorePointer(
-                        child: CustomPaint(
-                          painter: _QueueRowHighlightPainter(
-                            widget.selectedQueue!,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+              fit: BoxFit.fitWidth,
+              errorBuilder: (context, error, stackTrace) => const Center(
+                child: LocalizedText(
+                  'Не вдалося відобразити офіційний графік.',
+                  style: TextStyle(color: Colors.black87),
+                ),
               ),
             ),
-          );
-        },
+            if (canHighlightQueue)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: CustomPaint(
+                    painter: _QueueRowHighlightPainter(widget.selectedQueue!),
+                  ),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }

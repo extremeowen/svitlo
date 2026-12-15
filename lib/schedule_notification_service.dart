@@ -117,4 +117,33 @@ class ScheduleNotificationService {
       );
     }
   }
+
+  Future<void> showScheduleChanged({
+    required String? queue,
+    String? languageCode,
+  }) async {
+    final currentLanguage = languageCode ?? _languageCode;
+    await _plugin.show(
+      id: 3000,
+      title: localizeAppText('Оновлено графік відключень', currentLanguage),
+      body: localizeAppText(
+        queue == null
+            ? 'Перевірте актуальний графік на офіційному сайті.'
+            : 'Черга $queue: перевірте нові інтервали графіка.',
+        currentLanguage,
+      ),
+      notificationDetails: NotificationDetails(
+        android: AndroidNotificationDetails(
+          _channelId,
+          localizeAppText('Нагадування про графік', currentLanguage),
+          channelDescription: localizeAppText(
+            'Нагадування перед змінами за вибраною чергою.',
+            currentLanguage,
+          ),
+          importance: Importance.high,
+          priority: Priority.high,
+        ),
+      ),
+    );
+  }
 }

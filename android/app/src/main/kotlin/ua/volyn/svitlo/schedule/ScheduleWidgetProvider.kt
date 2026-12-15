@@ -100,6 +100,24 @@ class ScheduleWidgetProvider : HomeWidgetProvider() {
                 "Відкрийте застосунок, щоб вибрати свою чергу.",
             ).orEmpty()
             val languageCode = widgetData.getString("languageCode", "uk")
+            val isOutage = status.contains("відключення", ignoreCase = true) ||
+                status.contains("outage", ignoreCase = true)
+            val isAvailable = status.contains("світло є", ignoreCase = true) ||
+                status.contains("power is scheduled to be available", ignoreCase = true)
+            val statusColor = when {
+                isOutage -> Color.rgb(255, 157, 48)
+                isAvailable -> Color.rgb(52, 199, 89)
+                else -> secondaryTextColor
+            }
+            setInt(
+                R.id.widget_status_container,
+                "setBackgroundResource",
+                if (isLightBackground) {
+                    R.drawable.svitlo_widget_status_light
+                } else {
+                    R.drawable.svitlo_widget_status_dark
+                },
+            )
             setTextViewText(
                 R.id.widget_queue,
                 widgetData.getString("queue", "Чергу не обрано"),
@@ -109,7 +127,7 @@ class ScheduleWidgetProvider : HomeWidgetProvider() {
                 if (isCompact) compactStatus(status) else status,
             )
             setTextColor(R.id.widget_queue, if (isCompact) accentColor else primaryTextColor)
-            setTextColor(R.id.widget_status, secondaryTextColor)
+            setTextColor(R.id.widget_status, statusColor)
             if (!isCompact) {
                 val showNextChange = widgetData.getBoolean("showNextChange", true)
                 val showSource = widgetData.getBoolean("showSource", true)
@@ -141,7 +159,7 @@ class ScheduleWidgetProvider : HomeWidgetProvider() {
                 )
                 setTextColor(R.id.widget_brand, accentColor)
                 setTextColor(R.id.widget_queue, primaryTextColor)
-                setTextColor(R.id.widget_status, secondaryTextColor)
+                setTextColor(R.id.widget_status, statusColor)
                 setTextColor(R.id.widget_next_change, secondaryTextColor)
                 setTextColor(R.id.widget_source, secondaryTextColor)
             }

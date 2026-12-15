@@ -54,4 +54,34 @@ void main() {
       throwsA(isA<ScheduleSourceException>()),
     );
   });
+
+  test(
+    'removes completed intervals while keeping the current and upcoming ones',
+    () {
+      const intervals = [
+        QueuePowerInterval(
+          startMinute: 0,
+          endMinute: 420,
+          availability: PowerAvailability.available,
+        ),
+        QueuePowerInterval(
+          startMinute: 420,
+          endMinute: 600,
+          availability: PowerAvailability.outage,
+        ),
+        QueuePowerInterval(
+          startMinute: 600,
+          endMinute: 1440,
+          availability: PowerAvailability.available,
+        ),
+      ];
+
+      final visible = remainingQueuePowerIntervals(intervals, 500);
+
+      expect(visible, hasLength(2));
+      expect(visible.first.startMinute, 420);
+      expect(visible.last.startMinute, 600);
+      expect(remainingQueuePowerIntervals(intervals, 1440), isEmpty);
+    },
+  );
 }

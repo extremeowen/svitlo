@@ -73,6 +73,13 @@ String localizeAppText(String text, String languageCode) {
     return 'Queue ${restorationReminder.group(1)}: power is scheduled to return at ${restorationReminder.group(2)}.';
   }
 
+  final changedQueue = RegExp(
+    r'^Черга (.+): перевірте нові інтервали графіка\.$',
+  ).firstMatch(text);
+  if (changedQueue != null) {
+    return 'Queue ${changedQueue.group(1)}: check the updated schedule intervals.';
+  }
+
   final nextChange = RegExp(r'^Наступна зміна о (.+)$').firstMatch(text);
   if (nextChange != null) return 'Next change at ${nextChange.group(1)}';
 
@@ -263,8 +270,10 @@ const Map<String, String> _english = {
   'Показано останній локальний графік; перевірте зміни на офіційному сайті.': 'Showing the last locally saved schedule; check for updates on the official site.',
   'Нагадування працюють за останнім отриманим графіком. Android може затримати їх.':
       'Reminders use the latest received schedule. Android may delay them.',
-  'Автооновлення кожні 5 хв, поки застосунок відкритий.':
-      'Auto-refreshes every 5 minutes while the app is open.',
+  'Автооновлення кожну хвилину, поки застосунок відкритий.':
+      'Auto-refreshes every minute while the app is open.',
+  'На сьогодні інтервалів більше немає.':
+      'There are no more intervals for today.',
   'Не вдалося оновити графік. Показано останню завантажену версію.':
       'Could not refresh the schedule. Showing the last downloaded version.',
   'Таблиця': 'Table',
@@ -314,6 +323,12 @@ const Map<String, String> _english = {
   'Час нагадування': 'Reminder lead time',
   'Попереджати про відключення': 'Alert before outages',
   'Попереджати про відновлення': 'Alert before power restoration',
+  'Сповіщати про зміну графіка': 'Notify when the schedule changes',
+  'Одразу після перевірки оновленого офіційного графіка.':
+      'As soon as a refreshed official schedule is detected.',
+  'Оновлено графік відключень': 'Outage schedule updated',
+  'Перевірте актуальний графік на офіційному сайті.':
+      'Check the current schedule on the official website.',
   'Можливе відновлення': 'Possible restoration',
   'Нагадування про графік': 'Schedule reminders',
   'Нагадування перед змінами за вибраною чергою.':

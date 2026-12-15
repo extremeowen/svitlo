@@ -86,6 +86,7 @@ class ReminderSettings {
     this.leadTimeMinutes = 15,
     this.notifyBeforeOutages = true,
     this.notifyBeforeRestoration = true,
+    this.notifyOnScheduleChange = true,
   });
 
   static const supportedLeadTimes = {5, 15, 30};
@@ -93,6 +94,7 @@ class ReminderSettings {
   final int leadTimeMinutes;
   final bool notifyBeforeOutages;
   final bool notifyBeforeRestoration;
+  final bool notifyOnScheduleChange;
 }
 
 class WidgetAppearanceSettings {
@@ -302,7 +304,9 @@ class AppStorageRepository {
           decoded['leadTimeMinutes'],
         ) ||
         decoded['notifyBeforeOutages'] is! bool ||
-        decoded['notifyBeforeRestoration'] is! bool) {
+        decoded['notifyBeforeRestoration'] is! bool ||
+        (decoded['notifyOnScheduleChange'] != null &&
+            decoded['notifyOnScheduleChange'] is! bool)) {
       throw const AppStorageException(
         'Збережені налаштування нагадувань мають некоректний формат.',
       );
@@ -311,6 +315,8 @@ class AppStorageRepository {
       leadTimeMinutes: decoded['leadTimeMinutes']! as int,
       notifyBeforeOutages: decoded['notifyBeforeOutages']! as bool,
       notifyBeforeRestoration: decoded['notifyBeforeRestoration']! as bool,
+      notifyOnScheduleChange:
+          (decoded['notifyOnScheduleChange'] as bool?) ?? true,
     );
   }
 
@@ -329,6 +335,7 @@ class AppStorageRepository {
         'leadTimeMinutes': settings.leadTimeMinutes,
         'notifyBeforeOutages': settings.notifyBeforeOutages,
         'notifyBeforeRestoration': settings.notifyBeforeRestoration,
+        'notifyOnScheduleChange': settings.notifyOnScheduleChange,
       }),
       flush: true,
     );

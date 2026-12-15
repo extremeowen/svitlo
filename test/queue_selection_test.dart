@@ -263,6 +263,8 @@ void main() {
 
     expect(find.text('Черга ГПВ 1.1'), findsOneWidget);
     expect(find.text('Показати офіційний графік'), findsOneWidget);
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    expect(find.byType(ListView), findsNothing);
   });
 
   testWidgets('switches between today and tomorrow schedules', (tester) async {
@@ -332,7 +334,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('automatically reloads the schedule every five minutes', (
+  testWidgets('automatically reloads the schedule every minute', (
     tester,
   ) async {
     var loadCount = 0;
@@ -349,7 +351,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(loadCount, 1);
-    await tester.pump(const Duration(minutes: 4, seconds: 59));
+    await tester.pump(const Duration(seconds: 59));
     expect(loadCount, 1);
 
     await tester.pump(const Duration(seconds: 1));

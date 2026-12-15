@@ -116,7 +116,13 @@ Future<OfficialScheduleImage> fetchOfficialScheduleImage({
     'option_key': day.optionKey,
   });
   final optionsResponse = await http
-      .get(optionsUri)
+      .get(
+        optionsUri,
+        headers: const {
+          'Cache-Control': 'no-cache, no-store, max-age=0',
+          'Pragma': 'no-cache',
+        },
+      )
       .timeout(const Duration(seconds: 20));
   if (optionsResponse.statusCode != 200) {
     throw ScheduleSourceException(
@@ -135,7 +141,13 @@ Future<OfficialScheduleImage> fetchOfficialScheduleImage({
   final metadata = parseScheduleImageMetadata(payload, day: day);
 
   final imageResponse = await http
-      .get(metadata.imageUri)
+      .get(
+        metadata.imageUri,
+        headers: const {
+          'Cache-Control': 'no-cache, no-store, max-age=0',
+          'Pragma': 'no-cache',
+        },
+      )
       .timeout(const Duration(seconds: 20));
   if (imageResponse.statusCode != 200) {
     throw ScheduleSourceException(

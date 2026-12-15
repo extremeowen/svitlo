@@ -256,6 +256,10 @@ void main() {
       savedReminders.notifyBeforeRestoration,
       reminders.notifyBeforeRestoration,
     );
+    expect(
+      savedReminders.notifyOnScheduleChange,
+      reminders.notifyOnScheduleChange,
+    );
     final savedAppearance = await storage.readWidgetAppearance();
     expect(savedAppearance.accent, appearance.accent);
     expect(savedAppearance.background, appearance.background);
@@ -266,6 +270,23 @@ void main() {
       throwsA(isA<AppStorageException>()),
     );
   });
+
+  test(
+    'defaults schedule-change notifications for previously saved settings',
+    () async {
+      await File(
+        '${directory.path}${Platform.pathSeparator}reminder_settings.json',
+      ).writeAsString(
+        '{"version":1,"leadTimeMinutes":15,'
+        '"notifyBeforeOutages":true,"notifyBeforeRestoration":true}',
+      );
+
+      expect(
+        (await storage.readReminderSettings()).notifyOnScheduleChange,
+        isTrue,
+      );
+    },
+  );
 
   test('bounds and clears local schedule change history', () async {
     final firstDate = DateTime(2026, 12, 12);

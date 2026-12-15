@@ -40,6 +40,13 @@ class QueuePowerInterval {
   int get durationMinutes => endMinute - startMinute;
 }
 
+List<QueuePowerInterval> remainingQueuePowerIntervals(
+  List<QueuePowerInterval> intervals,
+  int currentMinute,
+) => intervals
+    .where((interval) => interval.endMinute > currentMinute)
+    .toList(growable: false);
+
 Future<List<QueuePowerInterval>> readQueuePowerIntervals(
   Uint8List imageBytes,
   String queue,
